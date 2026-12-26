@@ -15,97 +15,87 @@ use mtr_oudia_domain::OperationPolicy;
 use crate::backend::{RefreshSnapshotOutcome, StartupSettings, format_business_error};
 use crate::carbon::{CarbonTheme, CarbonThemeKind, NotificationKind, TagKind};
 
-/// ウィザード全体の 5 ステップを表す列挙型。
+/// サイドバーと本文で共有する表示順。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppStep {
     #[default]
     Step1Mtr,
-    Step2Oudia,
-    Step3RouteMatch,
-    Step4Preview,
-    Step5Save,
+    Step2Dimension,
+    Step3Route,
+    Step4Oudia,
+    Step5RouteMatch,
+    Step6Mapping,
+    Step7Preview,
+    Step8Operation,
+    Step9Save,
 }
-
 impl AppStep {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Step1Mtr,
-        Self::Step2Oudia,
-        Self::Step3RouteMatch,
-        Self::Step4Preview,
-        Self::Step5Save,
+        Self::Step2Dimension,
+        Self::Step3Route,
+        Self::Step4Oudia,
+        Self::Step5RouteMatch,
+        Self::Step6Mapping,
+        Self::Step7Preview,
+        Self::Step8Operation,
+        Self::Step9Save,
     ];
-
-    /// 0 始まりのインデックスを返す。
     pub const fn index(self) -> usize {
-        match self {
-            Self::Step1Mtr => 0,
-            Self::Step2Oudia => 1,
-            Self::Step3RouteMatch => 2,
-            Self::Step4Preview => 3,
-            Self::Step5Save => 4,
-        }
+        self as usize
     }
-
-    /// 0 始まりのインデックスから対応するステップを返す。
     pub const fn from_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(Self::Step1Mtr),
-            1 => Some(Self::Step2Oudia),
-            2 => Some(Self::Step3RouteMatch),
-            3 => Some(Self::Step4Preview),
-            4 => Some(Self::Step5Save),
-            _ => None,
+        if index < Self::ALL.len() {
+            Some(Self::ALL[index])
+        } else {
+            None
         }
     }
-
-    /// 1 始まりのステップ番号を返す。
     pub const fn number(self) -> u8 {
-        match self {
-            Self::Step1Mtr => 1,
-            Self::Step2Oudia => 2,
-            Self::Step3RouteMatch => 3,
-            Self::Step4Preview => 4,
-            Self::Step5Save => 5,
-        }
+        self as u8 + 1
     }
-
-    /// サイドバーおよびヘッダーに表示するステップ名を返す。
     pub const fn label(self) -> &'static str {
         match self {
             Self::Step1Mtr => "MTR 接続",
-            Self::Step2Oudia => "OuDia 選択",
-            Self::Step3RouteMatch => "路線・経路照合",
-            Self::Step4Preview => "プレビュー",
-            Self::Step5Save => "保存",
+            Self::Step2Dimension => "dimension 選択",
+            Self::Step3Route => "MTR 路線選択",
+            Self::Step4Oudia => "OuDia ファイル選択",
+            Self::Step5RouteMatch => "列車種別・経路選択",
+            Self::Step6Mapping => "駅対応確認",
+            Self::Step7Preview => "時刻プレビュー",
+            Self::Step8Operation => "Operation・出区設定",
+            Self::Step9Save => "保存",
         }
     }
-
-    /// 各ステップの説明文を返す。
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Step1Mtr => "MTR API の接続先を自動検出し、路線スナップショットを取得します。",
-            Self::Step2Oudia => "反映先の OuDia (.oud2) ファイルを選択して解析します。",
-            Self::Step3RouteMatch => {
-                "MTR 路線と OuDia の列車テンプレートを照合し、駅対応を確認します。"
-            }
-            Self::Step4Preview => "生成される時刻表と Operation 設定のプレビューを確認します。",
-            Self::Step5Save => "元の OuDia ファイルを検証付きで上書き保存します。",
+            Self::Step1Mtr => "MTR API の接続先を指定して路線情報を取得します。",
+            Self::Step2Dimension => "路線を取得する dimension を選びます。",
+            Self::Step3Route => "路線を検索し、列車番号と出庫時分を必要に応じて設定します。",
+            Self::Step4Oudia => "反映先の OuDia (.oud2) ファイルを選択して解析します。",
+            Self::Step5RouteMatch => "ダイヤと列車種別を指定し、書き換える列車を選択します。",
+            Self::Step6Mapping => "MTR の各駅と OuDia の駅スロットの対応を確認します。",
+            Self::Step7Preview => "既存時刻と生成した時刻を比較します。",
+            Self::Step8Operation => "既存 Operation の扱いと出区時刻の生成を設定します。",
+            Self::Step9Save => "変更内容を確認して上書きまたは別名で保存します。",
         }
     }
-
-    /// Rune のアクセシビリティツリー・要素キーに使用する一意なキーを返す。
     pub const fn key(self) -> &'static str {
         match self {
             Self::Step1Mtr => "step-mtr",
-            Self::Step2Oudia => "step-oudia",
-            Self::Step3RouteMatch => "step-route",
-            Self::Step4Preview => "step-preview",
-            Self::Step5Save => "step-save",
+            Self::Step2Dimension => "step-dimension",
+            Self::Step3Route => "step-route",
+            Self::Step4Oudia => "step-oudia",
+            Self::Step5RouteMatch => "step-match",
+            Self::Step6Mapping => "step-mapping",
+            Self::Step7Preview => "step-preview",
+            Self::Step8Operation => "step-operation",
+            Self::Step9Save => "step-save",
         }
     }
 }
 
-/// Step 1〜5 の処理状態と通知内容。
+/// 各手順の処理状態と通知内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppStatus {
     InitFailed {
@@ -797,10 +787,10 @@ pub fn station_mapping_issues(
 
 /// スクロール位置から現在表示中のステップを判定する。
 ///
-/// 末尾付近までスクロールされている場合は最後のステップ (`Step5Save`) を優先する。
+/// 末尾付近までスクロールされている場合は最後のステップ (`Step9Save`) を優先する。
 pub fn step_for_scroll_position(top_item: usize, offset_y: f32, max_offset_height: f32) -> AppStep {
     if max_offset_height > 0.0 && -offset_y >= max_offset_height - 4.0 {
-        return AppStep::Step5Save;
+        return AppStep::Step9Save;
     }
     AppStep::from_index(top_item).unwrap_or(AppStep::Step1Mtr)
 }
@@ -1051,13 +1041,28 @@ impl MtrShellState {
         self.set_theme_preference(next);
     }
 
+    pub fn mapping_ready(&self) -> bool {
+        match (
+            self.selected_route(),
+            self.selected_template(),
+            self.effective_station_mappings(),
+        ) {
+            (Some(route), Some(template), Some(mappings)) => {
+                !route.stations.is_empty()
+                    && station_mapping_issues(route, template, mappings).is_empty()
+            }
+            _ => false,
+        }
+    }
     pub fn is_step_completed(&self, step: AppStep) -> bool {
         match step {
-            AppStep::Step1Mtr => self.snapshot.is_some(),
-            AppStep::Step2Oudia => self.inspection.is_some(),
-            AppStep::Step3RouteMatch => self.selected_candidate_id.is_some(),
-            AppStep::Step4Preview => self.preview.is_some(),
-            AppStep::Step5Save => self.save_receipt.is_some(),
+            AppStep::Step1Mtr | AppStep::Step2Dimension => self.snapshot.is_some(),
+            AppStep::Step3Route => self.selected_route().is_some(),
+            AppStep::Step4Oudia => self.inspection.is_some(),
+            AppStep::Step5RouteMatch => self.selected_candidate_id.is_some(),
+            AppStep::Step6Mapping => self.mapping_ready(),
+            AppStep::Step7Preview | AppStep::Step8Operation => self.preview.is_some(),
+            AppStep::Step9Save => self.save_receipt.is_some(),
         }
     }
 
@@ -1748,18 +1753,21 @@ mod tests {
     }
 
     #[test]
-    fn app_step_metadata_covers_all_five_steps() {
-        assert_eq!(AppStep::ALL.len(), 5);
+    fn app_step_metadata_covers_all_nine_steps() {
         let expected = [
-            (AppStep::Step1Mtr, 1, "MTR 接続"),
-            (AppStep::Step2Oudia, 2, "OuDia 選択"),
-            (AppStep::Step3RouteMatch, 3, "路線・経路照合"),
-            (AppStep::Step4Preview, 4, "プレビュー"),
-            (AppStep::Step5Save, 5, "保存"),
+            "MTR 接続",
+            "dimension 選択",
+            "MTR 路線選択",
+            "OuDia ファイル選択",
+            "列車種別・経路選択",
+            "駅対応確認",
+            "時刻プレビュー",
+            "Operation・出区設定",
+            "保存",
         ];
-        for (step, number, label) in expected {
-            assert_eq!(step.number(), number);
-            assert_eq!(step.label(), label);
+        assert_eq!(AppStep::ALL.map(AppStep::label), expected);
+        for (i, step) in AppStep::ALL.iter().enumerate() {
+            assert_eq!(step.number() as usize, i + 1);
             assert!(!step.description().is_empty());
         }
     }
@@ -1922,7 +1930,7 @@ mod tests {
         let mut state = MtrShellState::new(Ok(()));
         assert!(state.oudia_path.is_none());
         assert!(state.inspection.is_none());
-        assert!(!state.is_step_completed(AppStep::Step2Oudia));
+        assert!(!state.is_step_completed(AppStep::Step4Oudia));
 
         // 初期状態での失敗時は oudia_path / inspection ともに未設定のまま。
         state.apply_inspection_result(
@@ -1935,7 +1943,7 @@ mod tests {
         );
         assert!(state.oudia_path.is_none());
         assert!(state.inspection.is_none());
-        assert!(!state.is_step_completed(AppStep::Step2Oudia));
+        assert!(!state.is_step_completed(AppStep::Step4Oudia));
         assert_eq!(
             state.status,
             AppStatus::InspectError {
@@ -1944,7 +1952,7 @@ mod tests {
             }
         );
 
-        // 成功時に oudia_path・inspection が確定し、Step2Oudia が完了になる。
+        // 成功時に oudia_path・inspection が確定し、Step4Oudia が完了になる。
         let first_path = PathBuf::from("/tmp/yamanote.oud2");
         state.apply_inspection_result(
             first_path.clone(),
@@ -1958,7 +1966,7 @@ mod tests {
                 .and_then(|dto| dto.line_name.as_deref()),
             Some("山手線")
         );
-        assert!(state.is_step_completed(AppStep::Step2Oudia));
+        assert!(state.is_step_completed(AppStep::Step4Oudia));
         assert_eq!(
             state.status,
             AppStatus::InspectSuccess {
@@ -1985,7 +1993,7 @@ mod tests {
                 .and_then(|dto| dto.line_name.as_deref()),
             Some("山手線")
         );
-        assert!(state.is_step_completed(AppStep::Step2Oudia));
+        assert!(state.is_step_completed(AppStep::Step4Oudia));
         assert_eq!(
             state.status,
             AppStatus::InspectError {
@@ -2071,7 +2079,7 @@ mod tests {
     #[test]
     fn apply_candidates_result_handles_auto_manual_empty_and_error() {
         let mut state = MtrShellState::new(Ok(()));
-        assert!(!state.is_step_completed(AppStep::Step3RouteMatch));
+        assert!(!state.is_step_completed(AppStep::Step5RouteMatch));
 
         // 1. 自動選択あり
         state.apply_candidates_result(Ok(vec![
@@ -2083,7 +2091,7 @@ mod tests {
             state.selected_candidate_id,
             Some(CandidateId("cand-1".to_string()))
         );
-        assert!(state.is_step_completed(AppStep::Step3RouteMatch));
+        assert!(state.is_step_completed(AppStep::Step5RouteMatch));
         assert_eq!(
             state.status,
             AppStatus::CandidatesFound {
@@ -2099,7 +2107,7 @@ mod tests {
         ]));
         assert_eq!(state.route_candidates.len(), 2);
         assert!(state.selected_candidate_id.is_none());
-        assert!(!state.is_step_completed(AppStep::Step3RouteMatch));
+        assert!(!state.is_step_completed(AppStep::Step5RouteMatch));
         assert_eq!(
             state.status,
             AppStatus::CandidatesFound {
@@ -2108,15 +2116,15 @@ mod tests {
             }
         );
 
-        // 手動選択で Step3RouteMatch が完了になる
+        // 手動選択で Step5RouteMatch が完了になる
         assert!(state.select_candidate(CandidateId("cand-4".to_string())));
-        assert!(state.is_step_completed(AppStep::Step3RouteMatch));
+        assert!(state.is_step_completed(AppStep::Step5RouteMatch));
 
         // 3. 0件
         state.apply_candidates_result(Ok(Vec::new()));
         assert!(state.route_candidates.is_empty());
         assert!(state.selected_candidate_id.is_none());
-        assert!(!state.is_step_completed(AppStep::Step3RouteMatch));
+        assert!(!state.is_step_completed(AppStep::Step5RouteMatch));
         assert_eq!(
             state.status,
             AppStatus::CandidatesFound {
@@ -2303,7 +2311,7 @@ mod tests {
     fn apply_preview_result_updates_state_and_preserves_consistency_on_error() {
         let mut state = MtrShellState::new(Ok(()));
         assert!(state.preview.is_none());
-        assert!(!state.is_step_completed(AppStep::Step4Preview));
+        assert!(!state.is_step_completed(AppStep::Step7Preview));
 
         // 初期状態での失敗時は preview 未設定のままエラー状態になる。
         state.apply_preview_result(Err(BusinessError {
@@ -2312,7 +2320,7 @@ mod tests {
             detail: None,
         }));
         assert!(state.preview.is_none());
-        assert!(!state.is_step_completed(AppStep::Step4Preview));
+        assert!(!state.is_step_completed(AppStep::Step7Preview));
         assert_eq!(
             state.status,
             AppStatus::PreviewError {
@@ -2321,13 +2329,13 @@ mod tests {
             }
         );
 
-        // 成功時は preview が確定し、Step4Preview が完了になる。
+        // 成功時は preview が確定し、Step7Preview が完了になる。
         state.apply_preview_result(Ok(dummy_preview("preview-1", 4, false, false, Vec::new())));
         assert_eq!(
             state.preview.as_ref().map(|dto| dto.id.0.as_str()),
             Some("preview-1")
         );
-        assert!(state.is_step_completed(AppStep::Step4Preview));
+        assert!(state.is_step_completed(AppStep::Step7Preview));
         assert_eq!(
             state.status,
             AppStatus::PreviewSuccess {
@@ -2346,7 +2354,7 @@ mod tests {
             state.preview.as_ref().map(|dto| dto.id.0.as_str()),
             Some("preview-1")
         );
-        assert!(state.is_step_completed(AppStep::Step4Preview));
+        assert!(state.is_step_completed(AppStep::Step7Preview));
         assert_eq!(
             state.status,
             AppStatus::PreviewError {
@@ -2376,7 +2384,7 @@ mod tests {
         ]));
         state.apply_preview_result(Ok(dummy_preview("preview-1", 30, false, false, Vec::new())));
         assert!(state.preview.is_some());
-        assert!(state.is_step_completed(AppStep::Step4Preview));
+        assert!(state.is_step_completed(AppStep::Step7Preview));
 
         // Step 3 同一候補の再選択では preview を保持する。
         assert!(state.select_candidate(CandidateId("cand-1".to_string())));
@@ -2385,7 +2393,7 @@ mod tests {
         // Step 3 別候補への変更で preview がクリアされる。
         assert!(state.select_candidate(CandidateId("cand-2".to_string())));
         assert!(state.preview.is_none());
-        assert!(!state.is_step_completed(AppStep::Step4Preview));
+        assert!(!state.is_step_completed(AppStep::Step7Preview));
 
         // Step 3 候補再検索で preview がクリアされる。
         state.apply_preview_result(Ok(dummy_preview("preview-2", 30, false, false, Vec::new())));
@@ -2526,7 +2534,7 @@ mod tests {
     fn apply_save_result_updates_state_and_preserves_consistency_on_error() {
         let mut state = MtrShellState::new(Ok(()));
         assert!(state.save_receipt.is_none());
-        assert!(!state.is_step_completed(AppStep::Step5Save));
+        assert!(!state.is_step_completed(AppStep::Step9Save));
 
         // 初期状態での保存失敗時は save_receipt 未設定のままエラー状態になる。
         state.apply_save_result(Err(BusinessError {
@@ -2535,7 +2543,7 @@ mod tests {
             detail: Some("hash mismatch".to_string()),
         }));
         assert!(state.save_receipt.is_none());
-        assert!(!state.is_step_completed(AppStep::Step5Save));
+        assert!(!state.is_step_completed(AppStep::Step9Save));
         assert_eq!(
             state.status,
             AppStatus::SaveError {
@@ -2544,7 +2552,7 @@ mod tests {
             }
         );
 
-        // 保存成功時は save_receipt が確定し、Step5Save が完了になる。
+        // 保存成功時は save_receipt が確定し、Step9Save が完了になる。
         state.apply_save_result(Ok(dummy_save_receipt(
             "/tmp/yamanote_converted.oud2",
             4096,
@@ -2555,7 +2563,7 @@ mod tests {
             Some("/tmp/yamanote_converted.oud2")
         );
         assert_eq!(state.save_receipt.as_ref().map(|r| r.bytes), Some(4096));
-        assert!(state.is_step_completed(AppStep::Step5Save));
+        assert!(state.is_step_completed(AppStep::Step9Save));
         assert_eq!(
             state.status,
             AppStatus::SaveSuccess {
@@ -2574,7 +2582,7 @@ mod tests {
             state.save_receipt.as_ref().map(|r| r.output_path.as_str()),
             Some("/tmp/yamanote_converted.oud2")
         );
-        assert!(state.is_step_completed(AppStep::Step5Save));
+        assert!(state.is_step_completed(AppStep::Step9Save));
         assert_eq!(
             state.status,
             AppStatus::SaveError {
@@ -2609,12 +2617,12 @@ mod tests {
             "sha-1",
         )));
         assert!(state.save_receipt.is_some());
-        assert!(state.is_step_completed(AppStep::Step5Save));
+        assert!(state.is_step_completed(AppStep::Step9Save));
 
         // Step 4 プレビュー再生成で save_receipt がクリアされる。
         state.apply_preview_result(Ok(dummy_preview("preview-2", 30, false, false, Vec::new())));
         assert!(state.save_receipt.is_none());
-        assert!(!state.is_step_completed(AppStep::Step5Save));
+        assert!(!state.is_step_completed(AppStep::Step9Save));
 
         // Step 3 別候補への変更で save_receipt がクリアされる。
         state.apply_save_result(Ok(dummy_save_receipt(
@@ -2764,7 +2772,7 @@ mod tests {
             assert_eq!(step.index(), expected_idx);
             assert_eq!(AppStep::from_index(expected_idx), Some(step));
         }
-        assert_eq!(AppStep::from_index(5), None);
+        assert_eq!(AppStep::from_index(9), None);
     }
 
     #[test]
@@ -2772,14 +2780,17 @@ mod tests {
         assert_eq!(step_for_scroll_position(0, 0.0, 500.0), AppStep::Step1Mtr);
         assert_eq!(
             step_for_scroll_position(2, -240.0, 500.0),
-            AppStep::Step3RouteMatch
+            AppStep::Step3Route
         );
         assert_eq!(
             step_for_scroll_position(3, -498.0, 500.0),
-            AppStep::Step5Save
+            AppStep::Step9Save
         );
         // max_offset_height が 0（スクロール不要）のときは top_item を尊重する。
-        assert_eq!(step_for_scroll_position(1, 0.0, 0.0), AppStep::Step2Oudia);
+        assert_eq!(
+            step_for_scroll_position(1, 0.0, 0.0),
+            AppStep::Step2Dimension
+        );
         assert_eq!(step_for_scroll_position(99, 0.0, 500.0), AppStep::Step1Mtr);
     }
 

@@ -262,13 +262,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             shell.dimension.to_string(),
             theme,
         ))
-        .child(carbon_text_input(
-            "endpoint-input",
-            "接続先 URL",
-            &state.endpoint_input,
-            theme,
-            |state: &mut AppState| &mut state.endpoint_input,
-        ))
         .child(
             row()
                 .key("step-mtr-actions")
@@ -285,6 +278,14 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     theme,
                     |state: &mut AppState, tx: &mut Tx| state.start_detect(tx),
                 ))
+.child(col().min_w(220.0).grow(1.0)
+        .child(carbon_text_input(
+            "endpoint-input",
+            "接続先 URL",
+            &state.endpoint_input,
+            theme,
+            |state: &mut AppState| &mut state.endpoint_input,
+        )))
                 .child(carbon_button(
                     "fetch-snapshot",
                     fetch_button_label(fetching),
@@ -356,51 +357,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         );
     }
 
-    if let Some(snapshot) = &shell.snapshot
-        && !snapshot.dimensions.is_empty()
-    {
-        let mut dimension_list = row()
-            .key("step-mtr-dimensions-list")
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .gap(CarbonSpacing::SP_02);
-        for (index, value) in snapshot.dimensions.iter().enumerate() {
-            let Ok(dimension) = u32::try_from(index) else {
-                continue;
-            };
-            let is_selected = shell.dimension == dimension;
-            dimension_list = dimension_list.child(carbon_button(
-                format!("dimension-select-{index}"),
-                format_dimension_label(index, value),
-                if is_selected {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                },
-                disabled,
-                theme,
-                move |state: &mut AppState, tx: &mut Tx| {
-                    state.select_dimension(dimension, tx);
-                },
-            ));
-        }
-        connection_tile = connection_tile.child(
-            col()
-                .key("step-mtr-dimensions")
-                .w_full()
-                .min_w(0.0)
-                .gap(CarbonSpacing::SP_02)
-                .child(
-                    text("利用可能な dimension（クリックで切替・再取得）:")
-                        .key("step-mtr-dimensions-label")
-                        .font(label_style)
-                        .color(colors.text_secondary),
-                )
-                .child(dimension_list),
-        );
-    }
-
     let mut snapshot_tile = carbon_tile("step-mtr-snapshot-summary", TileLayer::Layer01, theme)
         .child(
             row()
@@ -465,91 +421,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         );
     }
 
-    let routes = shell
-        .snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.routes.as_slice())
-        .unwrap_or(&[]);
-    let mut routes_tile = carbon_tile("step-mtr-routes", TileLayer::Layer01, theme).child(
-        row()
-            .key("step-mtr-routes-header")
-            .w_full()
-            .min_w(0.0)
-            .justify_between()
-            .center_y()
-            .child(
-                text("路線一覧")
-                    .key("step-mtr-routes-title")
-                    .font(heading_style)
-                    .color(colors.text_primary),
-            )
-            .child(carbon_tag(
-                "step-mtr-routes-count",
-                format!("{} 路線", routes.len()),
-                TagKind::CoolGray,
-                theme,
-            )),
-    );
-    if routes.is_empty() {
-        let message = if fetching {
-            "路線データを取得しています..."
-        } else if refreshing {
-            "MTR API キャッシュの更新を待機しています..."
-        } else if detecting {
-            "接続先を自動検出しています..."
-        } else if shell.snapshot.is_some() {
-            "変換可能な路線が見つかりませんでした"
-        } else {
-            "表示できる路線データはありません"
-        };
-        routes_tile = routes_tile.child(
-            text(message)
-                .key("step-mtr-routes-empty")
-                .w_full()
-                .min_w(0.0)
-                .wrap()
-                .font(body_style)
-                .color(colors.text_secondary),
-        );
-    } else {
-        let mut route_list = col()
-            .key("step-mtr-routes-list")
-            .w_full()
-            .min_w(0.0)
-            .gap(CarbonSpacing::SP_02);
-        for (index, route) in routes.iter().enumerate() {
-            route_list = route_list.child(
-                row()
-                    .key(format!("step-mtr-route-{index}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(CarbonSpacing::SP_04)
-                    .center_y()
-                    .justify_between()
-                    .px(CarbonSpacing::SP_04)
-                    .py(CarbonSpacing::SP_03)
-                    .fill(colors.layer_02)
-                    .border(1.0, colors.border_subtle)
-                    .child(
-                        text(format!("{}. {}", index + 1, route.name))
-                            .key(format!("step-mtr-route-{index}-name"))
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate()
-                            .font(body_style)
-                            .color(colors.text_primary),
-                    )
-                    .child(carbon_tag(
-                        format!("step-mtr-route-{index}-tag"),
-                        format!("{} 駅", route.station_count),
-                        TagKind::Blue,
-                        theme,
-                    )),
-            );
-        }
-        routes_tile = routes_tile.child(route_list);
-    }
-
     col()
         .key("step-mtr-layout")
         .w_full()
@@ -557,7 +428,71 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         .gap(CarbonSpacing::SP_05)
         .child(connection_tile)
         .child(snapshot_tile)
-        .child(routes_tile)
+}
+pub(crate) fn dimensions(state: &AppState, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
+    let colors = &theme.colors;
+    let busy = shell.status.is_busy();
+    let disabled = busy || shell.status.is_init_failed();
+    let label_style = text_style(
+        CarbonTypography::LABEL_01.font_size,
+        CarbonTypography::LABEL_01.line_height,
+        400.0,
+    );
+    let mut tile = carbon_tile("dimension-panel", TileLayer::Layer01, theme);
+    let Some(snapshot) = &shell.snapshot else {
+        return tile.child(text("接続後に選択できます。").color(colors.text_secondary));
+    };
+    match snapshot.dimensions.as_slice() {
+        [] => tile.child(text("dimension: 取得対象外").color(colors.text_secondary)),
+        [value] => tile.child(
+            text(format!("{}（自動選択）", format_dimension_label(0, value)))
+                .color(colors.text_primary),
+        ),
+        _ => {
+            let mut dimension_list = row()
+                .key("step-mtr-dimensions-list")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(CarbonSpacing::SP_02);
+            for (index, value) in snapshot.dimensions.iter().enumerate() {
+                let Ok(dimension) = u32::try_from(index) else {
+                    continue;
+                };
+                let is_selected = shell.dimension == dimension;
+                dimension_list = dimension_list.child(carbon_button(
+                    format!("dimension-select-{index}"),
+                    format_dimension_label(index, value),
+                    if is_selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                    disabled,
+                    theme,
+                    move |state: &mut AppState, tx: &mut Tx| {
+                        state.select_dimension(dimension, tx);
+                    },
+                ));
+            }
+            tile = tile.child(
+                col()
+                    .key("step-mtr-dimensions")
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(CarbonSpacing::SP_02)
+                    .child(
+                        text("利用可能な dimension（クリックで切替・再取得）:")
+                            .key("step-mtr-dimensions-label")
+                            .font(label_style)
+                            .color(colors.text_secondary),
+                    )
+                    .child(dimension_list),
+            );
+            tile
+        }
+    }
 }
 
 #[cfg(test)]
@@ -924,13 +859,11 @@ mod tests {
             Some(endpoint)
         );
         assert_eq!(
-            find_element(&rt, "step-mtr-route-0-name").text.as_deref(),
+            find_element(&rt, "step3-route-0-name").text.as_deref(),
             Some("1. Yamanote")
         );
         assert_eq!(
-            find_element(&rt, "step-mtr-route-1-tag-text")
-                .text
-                .as_deref(),
+            find_element(&rt, "step3-route-1-tag-text").text.as_deref(),
             Some("24 駅")
         );
         assert_eq!(
@@ -1015,7 +948,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.shell.dimension, 0);
         assert_eq!(
-            find_element(&rt, "step-mtr-route-0-name").text.as_deref(),
+            find_element(&rt, "step3-route-0-name").text.as_deref(),
             Some("1. Overworld Line")
         );
         assert_eq!(
@@ -1039,6 +972,7 @@ mod tests {
             Some("1: nether")
         );
 
+        click(&mut rt, "step-dimension");
         click(&mut rt, "dimension-select-1");
         pump_until(&mut rt, |state| {
             state.shell.dimension == 1
@@ -1046,7 +980,7 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            find_element(&rt, "step-mtr-route-0-name").text.as_deref(),
+            find_element(&rt, "step3-route-0-name").text.as_deref(),
             Some("1. Nether Line")
         );
         assert_eq!(
@@ -1109,7 +1043,7 @@ mod tests {
         ));
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            find_element(&rt, "step-mtr-route-0-name").text.as_deref(),
+            find_element(&rt, "step3-route-0-name").text.as_deref(),
             Some("1. Current Route")
         );
         assert!(rt.take_duplicate_keys().is_empty());

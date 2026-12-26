@@ -1,4 +1,4 @@
-//! Rune application shell: header, sidebar, notification banner and five-step panels.
+//! Rune application shell: header, sidebar, notification banner and nine-step panels.
 
 use std::cell::Cell;
 
@@ -27,8 +27,10 @@ pub struct AppState {
     pub session_id: Option<SessionId>,
     pub updates: AsyncTaskQueue,
     pub endpoint_input: TextEdit,
+    pub route_query: TextEdit,
+    pub outbound_mode: Option<crate::step4::OutboundMode>,
     pub train_number_input: TextEdit,
-    pub step4_train_number_input: TextEdit,
+
     pub depot_clock_input: TextEdit,
     pub utc_offset_input: TextEdit,
     pub manual_outbound_seconds_input: TextEdit,
@@ -53,8 +55,10 @@ impl AppState {
             last_env_dark: Cell::new(shell.os_dark),
             pending_env_dark: Cell::new(None),
             endpoint_input: TextEdit::new(endpoint_text),
+            route_query: TextEdit::new(String::new()),
+            outbound_mode: None,
             train_number_input: TextEdit::new(String::new()),
-            step4_train_number_input: TextEdit::new(String::new()),
+
             depot_clock_input: TextEdit::new(String::new()),
             utc_offset_input: TextEdit::new(String::new()),
             manual_outbound_seconds_input: TextEdit::new(String::new()),
@@ -185,6 +189,16 @@ pub fn poll(state: &mut AppState, _seconds: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= state.sync_endpoint_input();
+    // 入力中に検索が完了した場合も、古い列車番号の候補では保存させない。
+    if !state.shell.status.is_busy()
+        && !state.shell.route_candidates.is_empty()
+        && state.shell.searched_train_number
+            != crate::state::normalize_train_number_input(&state.train_number_input.text)
+    {
+        state.shell.clear_candidate_selection();
+        state.shell.status = crate::state::AppStatus::Idle;
+        changed = true;
+    }
     if changed {
         tx.instant();
     }
@@ -369,10 +383,14 @@ fn sidebar(state: &AppState, theme: &CarbonTheme) -> El {
 fn step_body(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
     match step {
         AppStep::Step1Mtr => crate::step1::render(state, theme),
-        AppStep::Step2Oudia => crate::step2::render(state, theme),
-        AppStep::Step3RouteMatch => crate::step3::render(state, theme),
-        AppStep::Step4Preview => crate::step4::render(state, theme),
-        AppStep::Step5Save => crate::step5::render(state, theme),
+        AppStep::Step2Dimension => crate::step1::dimensions(state, theme),
+        AppStep::Step3Route => crate::step3::routes(state, theme),
+        AppStep::Step4Oudia => crate::step2::render(state, theme),
+        AppStep::Step5RouteMatch => crate::step3::render(state, theme),
+        AppStep::Step6Mapping => crate::step3::mapping(state, theme),
+        AppStep::Step7Preview => crate::step4::render(state, theme),
+        AppStep::Step8Operation => crate::step4::operation(state, theme),
+        AppStep::Step9Save => crate::step5::render(state, theme),
     }
 }
 
@@ -656,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_shell_has_220px_sidebar_and_five_keyed_steps() {
+    fn headless_shell_has_220px_sidebar_and_nine_keyed_steps() {
         let mut rt = run();
         let sidebar = find_element(&rt, "sidebar");
         assert_eq!(sidebar.rect[2], 220.0);
@@ -690,7 +708,7 @@ mod tests {
         let theme = rt.state.shell.theme;
 
         click(&mut rt, "step-preview");
-        assert_eq!(rt.state.shell.current_step, AppStep::Step4Preview);
+        assert_eq!(rt.state.shell.current_step, AppStep::Step7Preview);
         assert_eq!(
             find_element(&rt, "step-preview").fill,
             theme.colors.layer_02
@@ -703,7 +721,7 @@ mod tests {
             .iter()
             .find(|(_, node)| node.author_id() == Some("step-preview"))
             .expect("preview step button in accessibility tree");
-        assert_eq!(node.label(), Some("プレビュー"));
+        assert_eq!(node.label(), Some("時刻プレビュー"));
         assert!(rt.take_duplicate_keys().is_empty());
     }
 
@@ -893,7 +911,7 @@ mod tests {
             find_element(&rt, "step3-missing-prereq-title")
                 .text
                 .as_deref(),
-            Some("Step 1・Step 2 が未完了です")
+            Some("Step 3・Step 4 が未完了です")
         );
         let policy = find_element(&rt, "step4-policy-tag-text");
         assert!(
@@ -939,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_main_area_mounts_five_sections_in_a_vertical_scroll_viewport() {
+    fn headless_main_area_mounts_nine_sections_in_a_vertical_scroll_viewport() {
         let mut rt = run();
         let scroll = find_element(&rt, "main-steps");
         assert!(scroll.rect[3] < crate::DEFAULT_WINDOW_SIZE.1);

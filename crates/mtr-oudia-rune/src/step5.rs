@@ -1,4 +1,4 @@
-//! Step 5（安全保存）の Rune UI とバックエンド操作。
+//! Step 9（安全保存）の Rune UI とバックエンド操作。
 
 use std::path::PathBuf;
 
@@ -28,7 +28,7 @@ impl AppState {
         else {
             self.shell.status = AppStatus::SaveError {
                 title: "プレビューが未生成です".to_string(),
-                detail: "Step 4 で時刻表プレビューを生成してから保存してください。".to_string(),
+                detail: "Step 7 で時刻表プレビューを生成してから保存してください。".to_string(),
             };
             tx.instant();
             return;
@@ -36,7 +36,7 @@ impl AppState {
         let Some(oudia_path) = self.shell.oudia_path.clone() else {
             self.shell.status = AppStatus::SaveError {
                 title: "元の OuDia ファイルが未選択です".to_string(),
-                detail: "Step 2 で OuDia ファイルを読み込んでから保存してください。".to_string(),
+                detail: "Step 4 で OuDia ファイルを読み込んでから保存してください。".to_string(),
             };
             tx.instant();
             return;
@@ -56,7 +56,7 @@ impl AppState {
         else {
             self.shell.status = AppStatus::SaveError {
                 title: "プレビューが未生成です".to_string(),
-                detail: "Step 4 で時刻表プレビューを生成してから保存してください。".to_string(),
+                detail: "Step 7 で時刻表プレビューを生成してから保存してください。".to_string(),
             };
             tx.instant();
             return;
@@ -155,8 +155,8 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             .child(carbon_inline_notification(
                 "step5-missing-prereq",
                 NotificationKind::Info,
-                "Step 4（プレビュー）が未完了です",
-                "Step 4 で時刻表プレビューを生成してから安全保存を実行してください。",
+                "Step 7（プレビュー）が未完了です",
+                "Step 7 で時刻表プレビューを生成してから安全保存を実行してください。",
                 theme,
             ));
     };
@@ -232,6 +232,13 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             },
             theme,
         ))
+        .child(carbon_inline_notification(
+            "overwrite-warning",
+            crate::carbon::NotificationKind::Warning,
+            "上書き保存は元のファイルを変更します",
+            "重要なファイルは事前にバックアップし、保存中は他のアプリで編集しないでください。",
+            theme,
+        ))
         .child(
             row()
                 .key("step5-actions")
@@ -256,7 +263,7 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     "overwrite-save",
                     save_button_label(saving),
                     ButtonKind::Primary,
-                    disabled || shell.oudia_path.is_none(),
+                    disabled || shell.oudia_path.is_none() || shell.save_receipt.is_some(),
                     theme,
                     |state: &mut AppState, tx: &mut Tx| state.start_overwrite_save(tx),
                 )),
@@ -324,6 +331,19 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                 "バックアップ:",
                 "上書き時は一時バックアップ経由で置換（成功後に削除）",
                 theme,
+            ))
+            .child(carbon_button(
+                "reload-source",
+                "元ファイルを再読み込み",
+                ButtonKind::Secondary,
+                disabled || shell.oudia_path.is_none(),
+                theme,
+                |state: &mut AppState, tx: &mut Tx| {
+                    if let Some(path) = state.shell.oudia_path.clone() {
+                        state.start_inspect_oudia(path, tx);
+                        tx.scroll_key_to("section-step-oudia", 0.0);
+                    }
+                },
             ))
     } else {
         carbon_tile("step5-result", TileLayer::Layer01, theme)
@@ -616,13 +636,13 @@ mod tests {
             find_element(&rt, "step5-missing-prereq-title")
                 .text
                 .as_deref(),
-            Some("Step 4（プレビュー）が未完了です")
+            Some("Step 7（プレビュー）が未完了です")
         );
         assert!(
             find_element(&rt, "step5-missing-prereq-subtitle")
                 .text
                 .as_deref()
-                .is_some_and(|text| text.contains("Step 4"))
+                .is_some_and(|text| text.contains("Step 7"))
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }
@@ -785,7 +805,7 @@ mod tests {
             rt.state.shell.status,
             AppStatus::SaveError {
                 title: "プレビューが未生成です".to_string(),
-                detail: "Step 4 で時刻表プレビューを生成してから保存してください。".to_string(),
+                detail: "Step 7 で時刻表プレビューを生成してから保存してください。".to_string(),
             }
         );
         rt.update(|state, tx| state.start_select_save_path(tx));
@@ -794,7 +814,7 @@ mod tests {
             rt.state.shell.status,
             AppStatus::SaveError {
                 title: "プレビューが未生成です".to_string(),
-                detail: "Step 4 で時刻表プレビューを生成してから保存してください。".to_string(),
+                detail: "Step 7 で時刻表プレビューを生成してから保存してください。".to_string(),
             }
         );
 
@@ -810,7 +830,7 @@ mod tests {
             rt.state.shell.status,
             AppStatus::SaveError {
                 title: "元の OuDia ファイルが未選択です".to_string(),
-                detail: "Step 2 で OuDia ファイルを読み込んでから保存してください。".to_string(),
+                detail: "Step 4 で OuDia ファイルを読み込んでから保存してください。".to_string(),
             }
         );
         assert_eq!(
@@ -866,6 +886,13 @@ mod tests {
             Some("完了")
         );
         assert!(rt.take_duplicate_keys().is_empty());
+        assert!(find_element(&rt, "overwrite-save").disabled);
+        click(&mut rt, "reload-source");
+        pump_until(&mut rt, |state| {
+            matches!(state.shell.status, AppStatus::InspectSuccess { .. })
+        });
+        assert!(rt.state.shell.preview.is_none());
+        assert!(rt.state.shell.save_receipt.is_none());
     }
 
     #[test]

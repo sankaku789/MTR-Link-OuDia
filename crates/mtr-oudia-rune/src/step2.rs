@@ -1,4 +1,4 @@
-//! Step 2（OuDia 選択・解析）の Rune UI とバックエンド操作。
+//! Step 4（OuDia 選択・解析）の Rune UI とバックエンド操作。
 
 use std::path::PathBuf;
 
@@ -112,11 +112,7 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         CarbonTypography::HEADING_02.line_height,
         600.0,
     );
-    let label_style = text_style(
-        CarbonTypography::LABEL_01.font_size,
-        CarbonTypography::LABEL_01.line_height,
-        400.0,
-    );
+
     let body_style = text_style(
         CarbonTypography::BODY_01.font_size,
         CarbonTypography::BODY_01.line_height,
@@ -163,18 +159,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     theme,
                 )),
         )
-        .child(info_row(
-            "step-1-summary-0",
-            "選択ファイル:",
-            path_display,
-            theme,
-        ))
-        .child(info_row(
-            "step-oudia-previous-path",
-            "前回のファイル:",
-            previous_display,
-            theme,
-        ))
         .child(
             row()
                 .key("step-oudia-actions")
@@ -183,6 +167,12 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                 .flex_wrap()
                 .center_y()
                 .gap(CarbonSpacing::SP_03)
+                .child(col().grow(1.0).min_w(210.0).child(info_row(
+                    "step-1-summary-0",
+                    "選択ファイル:",
+                    path_display,
+                    theme,
+                )))
                 .child(carbon_button(
                     "select-oudia-file",
                     inspect_button_label(inspecting),
@@ -199,7 +189,13 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     theme,
                     |state: &mut AppState, tx: &mut Tx| state.start_reanalyze_oudia(tx),
                 )),
-        );
+        )
+        .child(info_row(
+            "step-oudia-previous-path",
+            "前回のファイル:",
+            previous_display,
+            theme,
+        ));
 
     let mut inspection_tile = carbon_tile("step-oudia-inspection", TileLayer::Layer01, theme)
         .child(
@@ -224,209 +220,11 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             .filter(|name| !name.is_empty())
             .unwrap_or("記載なし")
             .to_string();
-        let (kijun_label, kijun_kind) = kijun_status_badge(&inspection.kijun_status);
-
-        let tags_row = row()
-            .key("step-oudia-inspection-tags")
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .center_y()
-            .gap(CarbonSpacing::SP_02)
-            .child(carbon_tag(
-                "step-oudia-tag-format",
-                format!("形式: {}", inspection.file_type),
-                TagKind::Blue,
-                theme,
-            ))
-            .child(carbon_tag(
-                "step-oudia-tag-stations",
-                format!("{} 駅", inspection.station_count),
-                TagKind::CoolGray,
-                theme,
-            ))
-            .child(carbon_tag(
-                "step-oudia-tag-kijun",
-                format!("基準ダイヤ: {kijun_label}"),
-                kijun_kind,
-                theme,
-            ));
-
-        let mut inspection_body = inspection_tile
-            .child(tags_row)
-            .child(info_row(
-                "step-oudia-file-type",
-                "ファイル形式:",
-                inspection.file_type.clone(),
-                theme,
-            ))
-            .child(info_row(
-                "step-oudia-line-name",
-                "路線名:",
-                line_name,
-                theme,
-            ))
-            .child(info_row(
-                "step-oudia-station-count",
-                "駅数:",
-                inspection.station_count.to_string(),
-                theme,
-            ))
-            .child(info_row(
-                "step-oudia-diagram-count",
-                "ダイヤ数:",
-                inspection.diagrams.len().to_string(),
-                theme,
-            ))
-            .child(info_row(
-                "step-oudia-template-count",
-                "列車テンプレート数:",
-                inspection.templates.len().to_string(),
-                theme,
-            ))
-            .child(info_row(
-                "step-oudia-kijun-status",
-                "基準ダイヤ:",
-                kijun_label.to_string(),
-                theme,
-            ));
-
-        let mut diagrams_section = col()
-            .key("step-oudia-diagrams")
-            .w_full()
-            .min_w(0.0)
-            .gap(CarbonSpacing::SP_02)
-            .child(
-                row()
-                    .key("step-oudia-diagrams-header")
-                    .w_full()
-                    .min_w(0.0)
-                    .justify_between()
-                    .center_y()
-                    .child(
-                        text("ダイヤ一覧")
-                            .key("step-oudia-diagrams-label")
-                            .font(label_style)
-                            .color(colors.text_secondary),
-                    )
-                    .child(carbon_tag(
-                        "step-oudia-diagrams-count",
-                        format!("{} ダイヤ", inspection.diagrams.len()),
-                        TagKind::CoolGray,
-                        theme,
-                    )),
-            );
-        if inspection.diagrams.is_empty() {
-            diagrams_section = diagrams_section.child(
-                text("ダイヤが見つかりませんでした")
-                    .key("step-oudia-diagrams-empty")
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap()
-                    .font(body_style)
-                    .color(colors.text_secondary),
-            );
-        } else {
-            let mut diagram_list = col()
-                .key("step-oudia-diagram-list")
-                .w_full()
-                .min_w(0.0)
-                .gap(CarbonSpacing::SP_02);
-            for (position, diagram) in inspection.diagrams.iter().enumerate() {
-                diagram_list = diagram_list.child(
-                    row()
-                        .key(format!("step-oudia-diagram-{position}"))
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(CarbonSpacing::SP_04)
-                        .center_y()
-                        .justify_between()
-                        .px(CarbonSpacing::SP_04)
-                        .py(CarbonSpacing::SP_03)
-                        .fill(colors.layer_02)
-                        .border(1.0, colors.border_subtle)
-                        .child(
-                            text(format!("ダイヤ #{}", diagram.index))
-                                .key(format!("step-oudia-diagram-{position}-label"))
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate()
-                                .font(body_style)
-                                .color(colors.text_primary),
-                        )
-                        .child(carbon_tag(
-                            format!("step-oudia-diagram-{position}-tag"),
-                            format!("{} 列車", diagram.train_count),
-                            TagKind::Blue,
-                            theme,
-                        )),
-                );
-            }
-            diagrams_section = diagrams_section.child(diagram_list);
-        }
-
-        let mut train_types_section = col()
-            .key("step-oudia-train-types")
-            .w_full()
-            .min_w(0.0)
-            .gap(CarbonSpacing::SP_02)
-            .child(
-                row()
-                    .key("step-oudia-train-types-header")
-                    .w_full()
-                    .min_w(0.0)
-                    .justify_between()
-                    .center_y()
-                    .child(
-                        text("列車種別一覧")
-                            .key("step-oudia-train-types-label")
-                            .font(label_style)
-                            .color(colors.text_secondary),
-                    )
-                    .child(carbon_tag(
-                        "step-oudia-train-types-count",
-                        format!("{} 種別", inspection.train_type_names.len()),
-                        TagKind::CoolGray,
-                        theme,
-                    )),
-            );
-        if inspection.train_type_names.is_empty() {
-            train_types_section = train_types_section.child(
-                text("列車種別はありません")
-                    .key("step-oudia-train-types-empty")
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap()
-                    .font(body_style)
-                    .color(colors.text_secondary),
-            );
-        } else {
-            let mut train_type_list = row()
-                .key("step-oudia-train-type-list")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(CarbonSpacing::SP_02);
-            for (index, name) in inspection.train_type_names.iter().enumerate() {
-                let label = if name.is_empty() {
-                    format!("種別 {index}")
-                } else {
-                    name.clone()
-                };
-                train_type_list = train_type_list.child(carbon_tag(
-                    format!("step-oudia-train-type-{index}"),
-                    label,
-                    TagKind::WarmGray,
-                    theme,
-                ));
-            }
-            train_types_section = train_types_section.child(train_type_list);
-        }
-
-        inspection_body = inspection_body
-            .child(diagrams_section)
-            .child(train_types_section);
-        inspection_tile = inspection_body;
+        let (kijun_label, _) = kijun_status_badge(&inspection.kijun_status);
+        inspection_tile=inspection_tile.child(text(format!(
+"{line_name} / {} / 基準ダイヤ: {kijun_label} / {} ダイヤ / {} 駅 / {} 列車 / 種別: {}",
+inspection.file_type,inspection.diagrams.len(),inspection.station_count,inspection.templates.len(),inspection.train_type_names.join("・")
+)).key("inspection-summary").w_full().min_w(0.0).wrap().font(body_style).color(colors.text_primary));
     } else {
         let message = if inspecting {
             "OuDia ファイルを解析しています..."
@@ -615,7 +413,7 @@ mod tests {
         let backend = AppBackend::new_with_settings_path(temp.0.join("settings.json")).unwrap();
         let mut rt = run(AppState::from_backend(backend));
 
-        // Step 2 は縦スクロール内にあるため、サイドバーから表示位置へ移動する。
+        // Step 4 は縦スクロール内にあるため、サイドバーから表示位置へ移動する。
         click(&mut rt, "step-oudia");
         // キャンセル時はパス未確定のままダイアログが閉じる。
         click(&mut rt, "select-oudia-file");
@@ -659,60 +457,18 @@ mod tests {
             find_element(&rt, "step-1-summary-0-value").text.as_deref(),
             Some(path.to_string_lossy().as_ref())
         );
-        assert_eq!(
-            find_element(&rt, "step-oudia-file-type-value")
-                .text
-                .as_deref(),
-            Some("OuDiaSecond.1.16")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-line-name-value")
-                .text
-                .as_deref(),
-            Some("列車番号指定テスト・進急線北行快速")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-station-count-value")
-                .text
-                .as_deref(),
-            Some("8")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-diagram-count-value")
-                .text
-                .as_deref(),
-            Some("1")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-template-count-value")
-                .text
-                .as_deref(),
-            Some("3")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-kijun-status-value")
-                .text
-                .as_deref(),
-            Some("valid")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-diagram-0-label")
-                .text
-                .as_deref(),
-            Some("ダイヤ #0")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-diagram-0-tag-text")
-                .text
-                .as_deref(),
-            Some("3 列車")
-        );
-        assert_eq!(
-            find_element(&rt, "step-oudia-train-type-0-text")
-                .text
-                .as_deref(),
-            Some("快速")
-        );
+        let summary = find_element(&rt, "inspection-summary").text.unwrap();
+        for value in [
+            "列車番号指定テスト・進急線北行快速",
+            "OuDiaSecond.1.16",
+            "8 駅",
+            "1 ダイヤ",
+            "3 列車",
+            "快速",
+            "基準ダイヤ",
+        ] {
+            assert!(summary.contains(value), "{summary}");
+        }
         assert_eq!(
             find_element(&rt, "step-oudia-file-status-text")
                 .text
@@ -747,11 +503,11 @@ mod tests {
                 && matches!(state.shell.status, AppStatus::InspectSuccess { .. })
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(
-            find_element(&rt, "step-oudia-line-name-value")
+        assert!(
+            find_element(&rt, "inspection-summary")
                 .text
-                .as_deref(),
-            Some("列車番号指定テスト・進急線北行快速")
+                .unwrap()
+                .contains("列車番号指定テスト・進急線北行快速")
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }
@@ -806,11 +562,11 @@ mod tests {
             Some("現在の路線")
         );
         rt.frame(1.0 / 60.0);
-        assert_eq!(
-            find_element(&rt, "step-oudia-line-name-value")
+        assert!(
+            find_element(&rt, "inspection-summary")
                 .text
-                .as_deref(),
-            Some("現在の路線")
+                .unwrap()
+                .contains("現在の路線")
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }

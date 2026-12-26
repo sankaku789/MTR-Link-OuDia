@@ -1,4 +1,4 @@
-//! Step 3（路線・経路照合）の Rune UI とバックエンド操作。
+//! 路線選択、経路検索、駅対応確認。
 
 use mtr_oudia_application::{InspectionDto, RouteCandidateDto};
 use rune::{Cursor, El, Tx, col, row, text};
@@ -17,33 +17,12 @@ use crate::{
 };
 
 impl AppState {
-    /// Step 3 の列車番号入力から候補検索を実行し、Step 4 側の入力を同期する。
     pub fn start_find_candidates(&mut self, tx: &mut Tx) {
-        let train_number = normalize_train_number_input(&self.train_number_input.text);
-        let synced_text = train_number.clone().unwrap_or_default();
-        if self.step4_train_number_input.text != synced_text {
-            self.step4_train_number_input.replace_text(synced_text);
-        }
-        self.start_find_candidates_with_train_number(train_number, tx);
+        let number = normalize_train_number_input(&self.train_number_input.text);
+        self.train_number_input
+            .replace_text(number.clone().unwrap_or_default());
+        self.start_find_candidates_with_train_number(number, tx);
     }
-
-    /// Step 4 の精密入力から候補を再検索し、Step 3 側の入力を同期する。
-    pub fn start_find_candidates_from_step4(&mut self, tx: &mut Tx) {
-        let train_number = normalize_train_number_input(&self.step4_train_number_input.text);
-        let synced_text = train_number.clone().unwrap_or_default();
-        if self.train_number_input.text != synced_text {
-            self.train_number_input.replace_text(synced_text);
-        }
-        self.start_find_candidates_with_train_number(train_number, tx);
-    }
-
-    /// 精密入力を解除して通常モード（10:00 固定）の候補検索へ戻す。
-    pub fn switch_to_normal_mode_from_step4(&mut self, tx: &mut Tx) {
-        self.train_number_input.replace_text(String::new());
-        self.step4_train_number_input.replace_text(String::new());
-        self.start_find_candidates_with_train_number(None, tx);
-    }
-
     pub fn start_find_candidates_with_train_number(
         &mut self,
         train_number: Option<String>,
@@ -55,7 +34,7 @@ impl AppState {
         let Some(route_id) = self.shell.selected_route_id.clone() else {
             self.shell.status = AppStatus::CandidatesError {
                 title: "MTR 路線が未選択です".to_string(),
-                detail: "左の一覧から照合対象の MTR 路線を選択してください。".to_string(),
+                detail: "Step 3 で照合対象の MTR 路線を選択してください。".to_string(),
             };
             tx.instant();
             return;
@@ -151,21 +130,17 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         400.0,
     );
 
-    let (Some(snapshot), Some(inspection)) = (&shell.snapshot, &shell.inspection) else {
+    let (Some(_), Some(inspection)) = (shell.selected_route(), &shell.inspection) else {
         let (title, subtitle) = match (&shell.snapshot, &shell.inspection) {
             (None, None) => (
-                "Step 1・Step 2 が未完了です",
-                "Step 1（MTR 接続）でスナップショットを取得し、Step 2（OuDia 選択）で OuDia ファイルを解析してください。",
+                "Step 3・Step 4 が未完了です",
+                "Step 1 で接続し、Step 3 で路線、Step 4 で OuDia ファイルを選択してください。",
             ),
-            (None, Some(_)) => (
-                "Step 1（MTR 接続）が未完了です",
-                "Step 1 で MTR 接続先からスナップショットを取得してから路線を照合してください。",
+            (_, None) => (
+                "Step 4（OuDia ファイル選択）が未完了です",
+                "Step 4 で OuDia ファイルを選択してください。",
             ),
-            (Some(_), None) => (
-                "Step 2（OuDia 選択）が未完了です",
-                "Step 2 で OuDia (.oud2) ファイルを選択・解析してから路線を照合してください。",
-            ),
-            (Some(_), Some(_)) => unreachable!(),
+            _ => ("MTR 路線が未選択です", "Step 3 で路線を選択してください。"),
         };
         return col()
             .key("step3-layout")
@@ -205,113 +180,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             ),
             theme,
         ));
-
-    let mut routes_tile = carbon_tile("step3-routes", TileLayer::Layer01, theme).child(
-        row()
-            .key("step3-routes-header")
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .center_y()
-            .justify_between()
-            .gap(CarbonSpacing::SP_03)
-            .child(
-                text("MTR 路線選択")
-                    .key("step3-routes-title")
-                    .font(heading_style)
-                    .color(colors.text_primary)
-                    .nowrap(),
-            )
-            .child(carbon_tag(
-                "step3-routes-count",
-                format!("{} 路線", snapshot.routes.len()),
-                TagKind::CoolGray,
-                theme,
-            )),
-    );
-    if snapshot.routes.is_empty() {
-        routes_tile = routes_tile.child(
-            text("取得されたスナップショットに路線が含まれていません")
-                .key("step3-routes-empty")
-                .w_full()
-                .min_w(0.0)
-                .wrap()
-                .font(body_style)
-                .color(colors.text_secondary),
-        );
-    } else {
-        let mut route_list = col()
-            .key("step3-routes-list")
-            .w_full()
-            .min_w(0.0)
-            .gap(CarbonSpacing::SP_02);
-        for (index, route) in snapshot.routes.iter().enumerate() {
-            let is_selected = shell.selected_route_id.as_deref() == Some(route.id.as_str());
-            let route_id = route.id.clone();
-            let fill = if is_selected {
-                colors.layer_hover_01
-            } else {
-                colors.layer_02
-            };
-            let border = if is_selected {
-                colors.button_primary
-            } else {
-                colors.border_subtle
-            };
-            let mut item = row()
-                .key(format!("step3-route-{index}"))
-                .role("button")
-                .label(route.name.clone())
-                .w_full()
-                .min_w(0.0)
-                .gap(CarbonSpacing::SP_03)
-                .center_y()
-                .justify_between()
-                .px(CarbonSpacing::SP_04)
-                .py(CarbonSpacing::SP_03)
-                .fill(fill)
-                .border(1.0, border)
-                .child(
-                    text(format!("{}. {}", index + 1, route.name))
-                        .key(format!("step3-route-{index}-name"))
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate()
-                        .font(body_style)
-                        .color(colors.text_primary),
-                )
-                .child(carbon_tag(
-                    format!("step3-route-{index}-tag"),
-                    format!("{} 駅", route.station_count),
-                    TagKind::CoolGray,
-                    theme,
-                ));
-            if is_selected {
-                item = item.child(carbon_tag(
-                    format!("step3-route-{index}-selected"),
-                    "選択中",
-                    TagKind::Blue,
-                    theme,
-                ));
-            }
-            if disabled {
-                item = item.cursor(Cursor::NotAllowed);
-            } else {
-                item = item
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(colors.layer_hover_01)
-                    .on_press(move |state: &mut AppState, tx: &mut Tx| {
-                        if state.shell.select_route(route_id.clone()) {
-                            state.start_fetch_outbound_status(false, tx);
-                        }
-                        tx.instant();
-                    });
-            }
-            route_list = route_list.child(item);
-        }
-        routes_tile = routes_tile.child(route_list);
-    }
 
     let search_disabled = disabled || shell.selected_route_id.is_none();
     let mut diagram_buttons = row()
@@ -404,7 +272,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         ));
     }
 
-    let clear_train_number_disabled = disabled || state.train_number_input.text.is_empty();
     let filter_tile = carbon_tile("step3-filter", TileLayer::Layer01, theme)
         .child(
             row()
@@ -421,15 +288,7 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                         .font(heading_style)
                         .color(colors.text_primary)
                         .nowrap(),
-                )
-                .child(carbon_button(
-                    "step3-find-candidates",
-                    find_candidates_button_label(finding),
-                    ButtonKind::Primary,
-                    search_disabled,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| state.start_find_candidates(tx),
-                )),
+                ),
         )
         .child(
             col()
@@ -459,39 +318,14 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                 )
                 .child(train_type_buttons),
         )
-        .child(
-            col()
-                .key("step3-train-number-section")
-                .w_full()
-                .min_w(0.0)
-                .gap(CarbonSpacing::SP_02)
-                .child(carbon_text_input(
-                    "step3-train-number-input",
-                    "列車番号",
-                    &state.train_number_input,
-                    theme,
-                    |state: &mut AppState| &mut state.train_number_input,
-                ))
-                .child(
-                    row()
-                        .key("step3-train-number-actions")
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .gap(CarbonSpacing::SP_02)
-                        .child(carbon_button(
-                            "step3-clear-train-number",
-                            "クリア",
-                            ButtonKind::Ghost,
-                            clear_train_number_disabled,
-                            theme,
-                            |state: &mut AppState, tx: &mut Tx| {
-                                state.train_number_input.replace_text(String::new());
-                                tx.instant();
-                            },
-                        )),
-                ),
-        );
+        .child(carbon_button(
+            "step3-find-candidates",
+            find_candidates_button_label(finding),
+            ButtonKind::Primary,
+            search_disabled,
+            theme,
+            |state: &mut AppState, tx: &mut Tx| state.start_find_candidates(tx),
+        ));
 
     let route_display_name = shell
         .selected_route()
@@ -501,7 +335,7 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         let message = if finding {
             "候補を検索しています..."
         } else if shell.selected_route_id.is_none() {
-            "左の一覧から MTR 路線を選択し、「候補を検索」を押してください"
+            "Step 3 で MTR 路線を選択し、「候補を検索」を押してください"
         } else if matches!(shell.status, AppStatus::CandidatesFound { count: 0, .. }) {
             "条件に一致する候補はありませんでした"
         } else {
@@ -526,6 +360,37 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             let (rank_label, rank_kind) = candidate_rank_badge(&candidate.rank);
             let direction = direction_label(&candidate.direction);
             let template_label = template_display_label(inspection, candidate);
+            let path = inspection
+                .templates
+                .iter()
+                .find(|t| {
+                    t.diagram_index == candidate.diagram_index
+                        && t.train_index == candidate.train_index
+                        && t.direction == candidate.direction
+                })
+                .map(|t| {
+                    let slots = if t.route_station_slots.is_empty() {
+                        &t.active_station_slots
+                    } else {
+                        &t.route_station_slots
+                    };
+                    slots
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "{} {}",
+                                if s.handling_code == Some(2) {
+                                    "◇"
+                                } else {
+                                    "●"
+                                },
+                                s.name
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                })
+                .unwrap_or_default();
             let reason = candidate
                 .reasons
                 .first()
@@ -633,6 +498,14 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     theme,
                 ))
                 .child(
+                    text(path)
+                        .key(format!("candidate-path-{index}"))
+                        .w_full()
+                        .wrap()
+                        .font(body_style)
+                        .color(colors.text_primary),
+                )
+                .child(
                     text(reason)
                         .key(format!("step3-candidate-{index}-reason"))
                         .w_full()
@@ -683,27 +556,220 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                     theme,
                 )),
         )
+        .child(
+            text("● 停車　◇ 通過")
+                .font(body_style)
+                .color(colors.text_secondary),
+        )
         .child(candidate_list_content);
-
-    let mapping_tile = render_mapping_tile(shell, disabled, theme);
-
     col()
         .key("step3-layout")
         .w_full()
         .min_w(0.0)
         .gap(CarbonSpacing::SP_05)
         .child(summary_tile)
-        .child(routes_tile)
         .child(filter_tile)
         .child(candidates_tile)
-        .child(mapping_tile)
+}
+pub(crate) fn routes(state: &AppState, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
+    let colors = &theme.colors;
+    let busy = shell.status.is_busy();
+    let disabled = busy || shell.status.is_init_failed();
+    let heading_style = text_style(
+        CarbonTypography::HEADING_02.font_size,
+        CarbonTypography::HEADING_02.line_height,
+        600.0,
+    );
+    let body_style = text_style(
+        CarbonTypography::BODY_01.font_size,
+        CarbonTypography::BODY_01.line_height,
+        400.0,
+    );
+    let Some(snapshot) = &shell.snapshot else {
+        return text("接続後に路線を選択できます。").color(colors.text_secondary);
+    };
+    let query = state.route_query.text.trim().to_lowercase();
+    let matches =
+        |route: &mtr_oudia_application::RouteDto| route.name.to_lowercase().contains(&query);
+    let count = snapshot.routes.iter().filter(|r| matches(r)).count();
+    let mut routes_tile = carbon_tile("step3-routes", TileLayer::Layer01, theme).child(
+        row()
+            .key("step3-routes-header")
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .center_y()
+            .justify_between()
+            .gap(CarbonSpacing::SP_03)
+            .child(
+                text("MTR 路線選択")
+                    .key("step3-routes-title")
+                    .font(heading_style)
+                    .color(colors.text_primary)
+                    .nowrap(),
+            )
+            .child(carbon_tag(
+                "route-count",
+                format!("{} 路線", count),
+                TagKind::CoolGray,
+                theme,
+            )),
+    );
+    routes_tile = routes_tile.child(carbon_text_input(
+        "route-query",
+        "路線名で検索",
+        &state.route_query,
+        theme,
+        |state: &mut AppState| &mut state.route_query,
+    ));
+    if count == 0 {
+        routes_tile =
+            routes_tile.child(text("一致する路線がありません。").color(colors.text_secondary));
+    }
+    let mut route_list = col()
+        .key("step3-routes-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(CarbonSpacing::SP_02);
+    for (index, route) in snapshot.routes.iter().enumerate() {
+        let is_selected = shell.selected_route_id.as_deref() == Some(route.id.as_str());
+        if !matches(route) && !is_selected {
+            continue;
+        }
+        let route_id = route.id.clone();
+        let fill = if is_selected {
+            colors.layer_hover_01
+        } else {
+            colors.layer_02
+        };
+        let border = if is_selected {
+            colors.button_primary
+        } else {
+            colors.border_subtle
+        };
+        let mut item = row()
+            .key(format!("step3-route-{index}"))
+            .role("button")
+            .label(route.name.clone())
+            .w_full()
+            .min_w(0.0)
+            .gap(CarbonSpacing::SP_03)
+            .center_y()
+            .justify_between()
+            .px(CarbonSpacing::SP_04)
+            .py(CarbonSpacing::SP_03)
+            .fill(fill)
+            .border(1.0, border)
+            .child(
+                text(format!("{}. {}", index + 1, route.name))
+                    .key(format!("step3-route-{index}-name"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .font(body_style)
+                    .color(colors.text_primary),
+            )
+            .child(carbon_tag(
+                format!("step3-route-{index}-tag"),
+                format!("{} 駅", route.station_count),
+                TagKind::CoolGray,
+                theme,
+            ));
+        if is_selected {
+            item = item.child(carbon_tag(
+                format!("step3-route-{index}-selected"),
+                "選択中",
+                TagKind::Blue,
+                theme,
+            ));
+        }
+        if disabled {
+            item = item.cursor(Cursor::NotAllowed);
+        } else {
+            item = item
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover_fill(colors.layer_hover_01)
+                .on_press(move |state: &mut AppState, tx: &mut Tx| {
+                    if state.shell.select_route(route_id.clone()) {
+                        state.outbound_mode = None;
+                        state.start_fetch_outbound_status(false, tx);
+                    }
+                    tx.instant();
+                });
+        }
+        route_list = route_list.child(item);
+    }
+    routes_tile = routes_tile.child(route_list);
+    let Some(route) = shell.selected_route() else {
+        return routes_tile;
+    };
+    let clear_train_number_disabled = disabled || state.train_number_input.text.is_empty();
+    routes_tile=routes_tile.child(text("精密入力モード（任意）").font(heading_style).color(colors.text_primary))
+        .child(
+            col()
+                .key("step3-train-number-section")
+                .w_full()
+                .min_w(0.0)
+                .gap(CarbonSpacing::SP_02)
+                .child(carbon_text_input(
+                    "step3-train-number-input",
+                    "列車番号",
+                    &state.train_number_input,
+                    theme,
+                    |state: &mut AppState| &mut state.train_number_input,
+                ))
+                .child(
+                    row()
+                        .key("step3-train-number-actions")
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gap(CarbonSpacing::SP_02)
+                        .child(carbon_button(
+                            "step3-clear-train-number",
+                            "クリア",
+                            ButtonKind::Ghost,
+                            clear_train_number_disabled,
+                            theme,
+                            |state: &mut AppState, tx: &mut Tx| {
+                                state.train_number_input.replace_text(String::new());
+                                tx.instant();
+                            },
+                        )),
+                ),
+        )
+.child(text("列車番号を指定すると元の始発時刻を使い、ホーム名と一致する番線を更新します。空欄なら 10:00 固定・番線保持です。").w_full().wrap().font(body_style).color(colors.text_secondary))
+.child(text(format!("{} 駅 / 総運転時分: {} ms / 総停車時分: {} ms",route.station_count,route.total_run_millis,route.total_dwell_millis)).font(body_style).color(colors.text_primary));
+    for (i, s) in route.stations.iter().enumerate() {
+        routes_tile = routes_tile.child(
+            text(format!(
+                "{}. {}（ホーム: {} / 停車: {} ms / 次駅まで: {}）",
+                i + 1,
+                s.station_name,
+                s.platform_name,
+                s.dwell_millis,
+                s.run_millis_to_next
+                    .map_or_else(|| "—".into(), |ms| format!("{ms} ms"))
+            ))
+            .key(format!("route-station-{i}"))
+            .w_full()
+            .wrap()
+            .font(body_style)
+            .color(colors.text_primary),
+        );
+    }
+    col()
+        .w_full()
+        .gap(CarbonSpacing::SP_05)
+        .child(routes_tile)
+        .child(crate::step4::outbound(state, theme))
 }
 
-fn render_mapping_tile(
-    shell: &crate::state::MtrShellState,
-    disabled: bool,
-    theme: &CarbonTheme,
-) -> El {
+pub(crate) fn mapping(state: &AppState, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
+    let disabled = shell.status.is_busy() || shell.status.is_init_failed();
     let colors = &theme.colors;
     let heading_style = text_style(
         CarbonTypography::HEADING_02.font_size,
@@ -804,6 +870,20 @@ fn render_mapping_tile(
     };
 
     let effective = shell.effective_station_mappings().unwrap_or(&[]);
+    if !candidate.manual_only && !has_manual_edits {
+        tile = tile.child(carbon_button(
+            "edit-mapping",
+            "手動で修正する",
+            ButtonKind::Secondary,
+            disabled,
+            theme,
+            |state: &mut AppState, tx: &mut Tx| {
+                state.shell.manual_station_mappings =
+                    state.shell.effective_station_mappings().map(|m| m.to_vec());
+                tx.instant();
+            },
+        ));
+    }
     tile = tile.child(info_row(
         "step3-mapping-target",
         "対象テンプレート:",
@@ -845,6 +925,23 @@ fn render_mapping_tile(
         .w_full()
         .min_w(0.0)
         .gap(CarbonSpacing::SP_02);
+    let cell = |label: String| {
+        text(label)
+            .w(125.0)
+            .min_w(0.0)
+            .wrap()
+            .font(body_style)
+            .color(colors.text_primary)
+    };
+    rows = rows.child(
+        row()
+            .w_full()
+            .px(CarbonSpacing::SP_04)
+            .gap(CarbonSpacing::SP_03)
+            .child(cell("MTR 駅".into()))
+            .child(cell("MTR ホーム".into()))
+            .child(cell("OuDia スロット".into())),
+    );
     for (mtr_idx, station) in route.stations.iter().enumerate() {
         let mapped_slots: Vec<usize> = effective
             .iter()
@@ -858,14 +955,7 @@ fn render_mapping_tile(
             .flex_wrap()
             .center_y()
             .gap(CarbonSpacing::SP_02);
-        if !station.platform_name.is_empty() {
-            header_tags = header_tags.child(carbon_tag(
-                format!("step3-map-{mtr_idx}-platform"),
-                format!("ホーム: {}", station.platform_name),
-                TagKind::CoolGray,
-                theme,
-            ));
-        }
+
         if mapped_slots.is_empty() {
             header_tags = header_tags.child(carbon_tag(
                 format!("step3-map-{mtr_idx}-unassigned"),
@@ -890,35 +980,39 @@ fn render_mapping_tile(
             }
         }
 
-        let mut slot_buttons = row()
-            .key(format!("step3-map-{mtr_idx}-slots"))
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .gap(CarbonSpacing::SP_02);
-        for slot in &template.active_station_slots {
-            let slot_idx = slot.index;
-            let is_assigned = mapped_slots.contains(&slot_idx);
-            slot_buttons = slot_buttons.child(carbon_button(
-                format!("step3-map-{mtr_idx}-slot-{slot_idx}"),
-                format_station_slot_label(slot),
-                if is_assigned {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                },
-                disabled,
-                theme,
-                move |state: &mut AppState, tx: &mut Tx| {
-                    if state.shell.set_manual_station_slot(mtr_idx, slot_idx) {
-                        tx.instant();
-                    }
-                },
-            ));
-        }
+        let mut slots = col().grow(1.0).min_w(0.0).child(header_tags);
+        if has_manual_edits || candidate.manual_only {
+            let mut slot_buttons = row()
+                .key(format!("step3-map-{mtr_idx}-slots"))
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(CarbonSpacing::SP_02);
+            for slot in &template.active_station_slots {
+                let slot_idx = slot.index;
+                let is_assigned = mapped_slots.contains(&slot_idx);
+                slot_buttons = slot_buttons.child(carbon_button(
+                    format!("step3-map-{mtr_idx}-slot-{slot_idx}"),
+                    format_station_slot_label(slot),
+                    if is_assigned {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                    disabled,
+                    theme,
+                    move |state: &mut AppState, tx: &mut Tx| {
+                        if state.shell.set_manual_station_slot(mtr_idx, slot_idx) {
+                            tx.instant();
+                        }
+                    },
+                ));
+            }
 
+            slots = slots.child(slot_buttons);
+        }
         rows = rows.child(
-            col()
+            row()
                 .key(format!("step3-map-row-{mtr_idx}"))
                 .w_full()
                 .min_w(0.0)
@@ -928,26 +1022,26 @@ fn render_mapping_tile(
                 .fill(colors.layer_02)
                 .border(1.0, colors.border_subtle)
                 .child(
-                    row()
-                        .key(format!("step3-map-{mtr_idx}-header"))
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .center_y()
-                        .justify_between()
-                        .gap(CarbonSpacing::SP_02)
-                        .child(
-                            text(format!("{}. {}", mtr_idx + 1, station.station_name))
-                                .key(format!("step3-map-{mtr_idx}-station"))
-                                .font(body_style)
-                                .color(colors.text_primary),
-                        )
-                        .child(header_tags),
+                    cell(station.station_name.clone()).key(format!("step3-map-{mtr_idx}-station")),
                 )
-                .child(slot_buttons),
+                .child(
+                    cell(station.platform_name.clone())
+                        .key(format!("step3-map-{mtr_idx}-platform")),
+                )
+                .child(slots),
         );
     }
-    tile.child(rows)
+    tile.child(rows).child(carbon_button(
+        "generate-preview",
+        "全駅対応を確認してプレビューへ",
+        ButtonKind::Primary,
+        disabled || !shell.mapping_ready(),
+        theme,
+        |state: &mut AppState, tx: &mut Tx| {
+            state.start_preview(tx);
+            tx.scroll_key_to("section-step-preview", 0.0);
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1095,19 +1189,48 @@ mod tests {
     }
 
     #[test]
+    fn route_selection_precedes_oudia_and_filter_keeps_selection() {
+        let mut state = step3_fixture();
+        state.shell.inspection = None;
+        state.shell.clear_step3_for_snapshot_change();
+        let mut rt = run(state);
+        click(&mut rt, "step3-route-0");
+        assert_eq!(rt.state.shell.selected_route_id.as_deref(), Some("route-0"));
+        rt.update(|state, _| state.route_query.replace_text("中央"));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            find_element(&rt, "route-count-text")
+                .text
+                .as_ref()
+                .unwrap()
+                .starts_with("0 ")
+        );
+        let keys = [
+            "section-step-route",
+            "step3-train-number-input",
+            "route-station-0",
+            "step4-outbound",
+            "section-step-oudia",
+        ];
+        let ys = keys.map(|key| find_element(&rt, key).rect[1]);
+        assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "{ys:?}");
+        assert!(rt.take_duplicate_keys().is_empty());
+    }
+
+    #[test]
     fn headless_step3_missing_prerequisites_shows_guidance() {
         let mut rt = run(AppState::default());
         assert_eq!(
             find_element(&rt, "step3-missing-prereq-title")
                 .text
                 .as_deref(),
-            Some("Step 1・Step 2 が未完了です")
+            Some("Step 3・Step 4 が未完了です")
         );
         assert!(
             find_element(&rt, "step3-missing-prereq-subtitle")
                 .text
                 .as_deref()
-                .is_some_and(|text| text.contains("Step 1") && text.contains("Step 2"))
+                .is_some_and(|text| text.contains("Step 1") && text.contains("Step 4"))
         );
 
         rt.update(|state, _| {
@@ -1129,7 +1252,7 @@ mod tests {
             find_element(&rt, "step3-missing-prereq-title")
                 .text
                 .as_deref(),
-            Some("Step 2（OuDia 選択）が未完了です")
+            Some("Step 4（OuDia ファイル選択）が未完了です")
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }
@@ -1251,6 +1374,7 @@ mod tests {
             Some("自動マッピング")
         );
         assert!(find_element(&rt, "step3-reset-manual-mapping").disabled);
+        click(&mut rt, "edit-mapping");
 
         click(&mut rt, "step3-map-1-slot-1");
         assert_eq!(
@@ -1321,21 +1445,28 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.train_number_input.text, " 001M ");
+        assert!(rt.state.shell.route_candidates.is_empty());
 
         click(&mut rt, "step3-find-candidates");
-        assert_eq!(rt.state.step4_train_number_input.text, "001M");
+        assert_eq!(rt.state.train_number_input.text, "001M");
 
         click(&mut rt, "step3-clear-train-number");
         assert!(rt.state.train_number_input.text.is_empty());
         assert!(find_element(&rt, "step3-clear-train-number").disabled);
         click(&mut rt, "step3-find-candidates");
-        assert!(rt.state.step4_train_number_input.text.is_empty());
+        assert!(rt.state.train_number_input.text.is_empty());
 
-        rt.update(|state, _| {
-            state.shell.selected_route_id = None;
+        rt.update(|state, tx| {
+            state.shell.clear_step3_for_snapshot_change();
+            tx.instant();
         });
         rt.frame(1.0 / 60.0);
-        assert!(find_element(&rt, "step3-find-candidates").disabled);
+        assert_eq!(
+            find_element(&rt, "step3-missing-prereq-title")
+                .text
+                .as_deref(),
+            Some("MTR 路線が未選択です")
+        );
         assert!(rt.take_duplicate_keys().is_empty());
     }
 
@@ -1343,6 +1474,7 @@ mod tests {
     fn headless_step3_stale_candidate_response_is_ignored() {
         let mut rt = run(step3_fixture());
         rt.update(|state, _| {
+            state.train_number_input.replace_text("NOW");
             state.shell.route_candidates.clear();
             state.shell.selected_candidate_id = None;
             state.shell.manual_station_mappings = None;

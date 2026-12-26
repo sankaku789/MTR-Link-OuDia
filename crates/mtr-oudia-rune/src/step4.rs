@@ -1,4 +1,4 @@
-//! Step 4（プレビュー・往路計測・Operation 設定）の Rune UI とバックエンド操作。
+//! 出庫時分、時刻プレビュー、Operation・出区設定。
 
 use mtr_oudia_application::ManualMappingInput;
 use mtr_oudia_domain::OperationPolicy;
@@ -16,13 +16,18 @@ use crate::{
         info_row,
     },
     state::{
-        AppStatus, direction_label, format_arrival_departure, format_dwell_seconds,
-        generate_outbound_button_label, normalize_utc_offset_input, operation_policy_from_choice,
-        operation_policy_label, operation_policy_short_label, outbound_measure_button_label,
-        outbound_source_label, parse_manual_outbound_seconds, preview_button_label,
+        AppStatus, direction_label, format_dwell_seconds, generate_outbound_button_label,
+        normalize_utc_offset_input, operation_policy_from_choice, operation_policy_label,
+        operation_policy_short_label, outbound_measure_button_label, outbound_source_label,
+        parse_manual_outbound_seconds,
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OutboundMode {
+    Measure,
+    Manual,
+}
 impl AppState {
     pub fn start_fetch_outbound_status(&mut self, notify_error: bool, tx: &mut Tx) {
         if self.shell.status.is_init_failed() {
@@ -153,7 +158,7 @@ impl AppState {
         let Some(candidate_id) = self.shell.selected_candidate_id.clone() else {
             self.shell.status = AppStatus::PreviewError {
                 title: "照合候補が未選択です".to_string(),
-                detail: "Step 3 で照合候補を選択してください。".to_string(),
+                detail: "Step 5 で照合候補を選択してください。".to_string(),
             };
             tx.instant();
             return;
@@ -205,10 +210,7 @@ fn text_style(font_size: f32, line_height: f32, weight: f32) -> rune::TextStyle 
 pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
     let shell = &state.shell;
     let colors = &theme.colors;
-    let busy = shell.status.is_busy();
-    let disabled = busy || shell.status.is_init_failed();
     let previewing = shell.status.is_previewing();
-    let measuring_outbound = shell.status.is_measuring_outbound();
 
     let heading_style = text_style(
         CarbonTypography::HEADING_02.font_size,
@@ -225,16 +227,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         CarbonTypography::BODY_01.line_height,
         400.0,
     );
-    let compact_style = text_style(
-        CarbonTypography::BODY_COMPACT_01.font_size,
-        CarbonTypography::BODY_COMPACT_01.line_height,
-        400.0,
-    );
-    let compact_bold_style = text_style(
-        CarbonTypography::BODY_COMPACT_01.font_size,
-        CarbonTypography::BODY_COMPACT_01.line_height,
-        600.0,
-    );
 
     let Some(candidate_id) = &shell.selected_candidate_id else {
         return col()
@@ -244,8 +236,8 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             .child(carbon_inline_notification(
                 "step4-missing-prereq",
                 NotificationKind::Info,
-                "Step 3（路線・経路照合）が未完了です",
-                "Step 3 で MTR 路線と OuDia の照合候補を選択してからプレビューを生成してください。",
+                "Step 5（列車種別・経路選択）が未完了です",
+                "Step 5 で候補を選び、Step 6 で駅対応を確認してください。",
                 theme,
             ));
     };
@@ -349,450 +341,7 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         ));
     }
 
-    let action_tile = carbon_tile("step4-action", TileLayer::Layer01, theme)
-        .child(action_info)
-        .child(
-            row()
-                .key("step4-action-buttons")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .gap(CarbonSpacing::SP_03)
-                .child(carbon_button(
-                    "generate-preview",
-                    preview_button_label(previewing),
-                    ButtonKind::Primary,
-                    disabled,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| state.start_preview(tx),
-                )),
-        );
-
-    let (precision_badge_label, precision_badge_kind) =
-        if let Some(number) = &shell.searched_train_number {
-            (format!("有効 (列車番号: {number})"), TagKind::Blue)
-        } else if shell
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.precision_mode)
-        {
-            ("有効 (精密入力)".to_string(), TagKind::Blue)
-        } else {
-            ("通常モード (10:00 固定)".to_string(), TagKind::CoolGray)
-        };
-    let step4_train_empty = state.step4_train_number_input.text.trim().is_empty();
-    let normal_reset_disabled =
-        disabled || (shell.searched_train_number.is_none() && step4_train_empty);
-    let precision_tile = carbon_tile("step4-precision", TileLayer::Layer01, theme)
-        .child(
-            row()
-                .key("step4-precision-header")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .justify_between()
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    row()
-                        .key("step4-precision-heading")
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .center_y()
-                        .gap(CarbonSpacing::SP_03)
-                        .child(
-                            text("精密入力モード（元発時刻・番線更新）")
-                                .key("step4-precision-title")
-                                .font(heading_style)
-                                .color(colors.text_primary)
-                                .nowrap(),
-                        )
-                        .child(carbon_tag(
-                            "step4-precision-badge",
-                            precision_badge_label,
-                            precision_badge_kind,
-                            theme,
-                        )),
-                ),
-        )
-        .child(
-            text("列車番号を指定して照合すると、元ファイルの始発駅発時刻を基準時刻として採用し、MTR ホーム名と駅番線略称の一致で番線も更新します。空欄に戻すと 10:00 固定・番線保持になります。")
-                .key("step4-precision-description")
-                .w_full()
-                .min_w(0.0)
-                .wrap()
-                .font(label_style)
-                .color(colors.text_secondary),
-        )
-        .child(
-            row()
-                .key("step4-precision-controls")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    col()
-                        .key("step4-precision-field")
-                        .grow(1.0)
-                        .min_w(220.0)
-                        .child(carbon_text_input(
-                            "step4-train-number-input",
-                            "列車番号（精密入力・再照合）",
-                            &state.step4_train_number_input,
-                            theme,
-                            |state: &mut AppState| &mut state.step4_train_number_input,
-                        )),
-                )
-                .child(carbon_button(
-                    "step4-apply-precision",
-                    "列車番号で再照合",
-                    ButtonKind::Secondary,
-                    disabled || shell.selected_route_id.is_none(),
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| state.start_find_candidates_from_step4(tx),
-                ))
-                .child(carbon_button(
-                    "step4-reset-normal-mode",
-                    "10:00 固定に戻す",
-                    ButtonKind::Ghost,
-                    normal_reset_disabled || shell.selected_route_id.is_none(),
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| {
-                        state.switch_to_normal_mode_from_step4(tx);
-                    },
-                )),
-        );
-
-    let mut policy_variants: Vec<OperationPolicy> = shell
-        .preview
-        .as_ref()
-        .map(|preview| {
-            preview
-                .policy_choices
-                .iter()
-                .filter_map(|choice| operation_policy_from_choice(choice))
-                .collect()
-        })
-        .unwrap_or_default();
-    if policy_variants.is_empty() {
-        policy_variants = vec![
-            OperationPolicy::Preserve,
-            OperationPolicy::RemoveTargetTrain,
-        ];
-    }
-    let mut policy_buttons = row()
-        .key("step4-policy-buttons")
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .gap(CarbonSpacing::SP_03);
-    for policy in policy_variants {
-        let is_selected = shell.operation_policy == policy;
-        policy_buttons = policy_buttons.child(carbon_button(
-            format!("step4-policy-{}", operation_policy_short_label(policy)),
-            operation_policy_label(policy),
-            if is_selected {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Secondary
-            },
-            disabled,
-            theme,
-            move |state: &mut AppState, tx: &mut Tx| {
-                if state.shell.set_operation_policy(policy) {
-                    tx.instant();
-                }
-            },
-        ));
-    }
-    let operation_note = if shell
-        .preview
-        .as_ref()
-        .is_some_and(|preview| !preview.operation_present)
-    {
-        "この OuDia ファイルには Operation 定義がありません（選択内容は保存時の検証・計画に引き継がれます）。方針切替時は既存の保存状態がクリアされます。"
-    } else {
-        "既存 Operation の扱いを切り替えます。方針を切り替えると Step 5 の保存状態とプレビューがクリアされるため、再度「プレビュー生成」を実行してください。"
-    };
-    let operation_tile = carbon_tile("step4-operation", TileLayer::Layer01, theme)
-        .child(
-            row()
-                .key("step4-operation-header")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .justify_between()
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    row()
-                        .key("step4-operation-heading")
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .center_y()
-                        .gap(CarbonSpacing::SP_03)
-                        .child(
-                            text("Operation 方針")
-                                .key("step4-operation-title")
-                                .font(heading_style)
-                                .color(colors.text_primary)
-                                .nowrap(),
-                        )
-                        .child(carbon_tag(
-                            "step4-operation-policy-badge",
-                            operation_policy_short_label(shell.operation_policy),
-                            TagKind::Blue,
-                            theme,
-                        )),
-                ),
-        )
-        .child(policy_buttons)
-        .child(
-            text(operation_note)
-                .key("step4-operation-note")
-                .w_full()
-                .min_w(0.0)
-                .wrap()
-                .font(label_style)
-                .color(colors.text_secondary),
-        );
-
-    let selected_route = shell.selected_route();
-    let outbound_valid = shell
-        .outbound_status
-        .as_ref()
-        .is_some_and(|status| status.valid);
-    let (outbound_tag_label, outbound_tag_kind) = match &shell.outbound_status {
-        Some(status) if status.valid => {
-            (format!("有効: {}", status.duration_label), TagKind::Green)
-        }
-        Some(_) => ("要再計測".to_string(), TagKind::WarmGray),
-        None => ("未計測".to_string(), TagKind::CoolGray),
-    };
-    let first_station_name = shell
-        .outbound_status
-        .as_ref()
-        .map(|status| status.first_station_name.clone())
-        .or_else(|| {
-            selected_route
-                .and_then(|route| route.stations.first())
-                .map(|stop| stop.station_name.clone())
-        })
-        .unwrap_or_else(|| "未取得".to_string());
-    let first_platform_name = shell
-        .outbound_status
-        .as_ref()
-        .map(|status| status.first_platform_name.clone())
-        .or_else(|| {
-            selected_route
-                .and_then(|route| route.stations.first())
-                .map(|stop| stop.platform_name.clone())
-        })
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "記載なし".to_string());
-    let first_dwell_display = selected_route
-        .and_then(|route| route.stations.first())
-        .map(|stop| format_dwell_seconds(stop.dwell_millis))
-        .unwrap_or_else(|| "-".to_string());
-    let outbound_duration_display = shell
-        .outbound_status
-        .as_ref()
-        .map(|status| status.duration_label.clone())
-        .unwrap_or_else(|| "未測定".to_string());
-    let outbound_source_display = shell
-        .outbound_status
-        .as_ref()
-        .and_then(|status| status.setting.as_ref())
-        .map(|setting| outbound_source_label(setting.source).to_string())
-        .unwrap_or_else(|| "-".to_string());
-    let toggle_outbound_disabled = disabled || (!outbound_valid && !shell.generate_outbound);
-    let route_missing = shell.selected_route_id.is_none();
-
-    let mut outbound_tile = carbon_tile("step4-outbound", TileLayer::Layer01, theme)
-        .child(
-            col()
-                .key("step4-outbound-info")
-                .w_full()
-                .min_w(0.0)
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    row()
-                        .key("step4-outbound-header")
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .center_y()
-                        .gap(CarbonSpacing::SP_03)
-                        .child(
-                            text("出庫時分計測・出区設定")
-                                .key("step4-outbound-title")
-                                .font(heading_style)
-                                .color(colors.text_primary)
-                                .nowrap(),
-                        )
-                        .child(carbon_tag(
-                            "step4-outbound-status-tag",
-                            outbound_tag_label,
-                            outbound_tag_kind,
-                            theme,
-                        )),
-                )
-                .child(info_row(
-                    "step4-outbound-station",
-                    "始発駅 / ホーム:",
-                    format!("{first_station_name} / {first_platform_name}"),
-                    theme,
-                ))
-                .child(info_row(
-                    "step4-outbound-duration",
-                    "出庫 → 始発駅所要時間:",
-                    format!(
-                        "{outbound_duration_display}（始発駅停車: {first_dwell_display} / 方式: {outbound_source_display}）"
-                    ),
-                    theme,
-                )),
-        )
-        .child(
-            row()
-                .key("step4-outbound-toggle-row")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .gap(CarbonSpacing::SP_03)
-                .child(carbon_button(
-                    "step4-toggle-generate-outbound",
-                    generate_outbound_button_label(shell.generate_outbound),
-                    if shell.generate_outbound {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                    toggle_outbound_disabled,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| {
-                        if state.shell.toggle_generate_outbound() {
-                            tx.instant();
-                        }
-                    },
-                )),
-        );
-
-    if let Some(message) = shell
-        .outbound_status
-        .as_ref()
-        .and_then(|status| status.message.clone())
-    {
-        outbound_tile = outbound_tile.child(carbon_inline_notification(
-            "step4-outbound-message",
-            NotificationKind::Warning,
-            "出庫時分の確認が必要です",
-            message,
-            theme,
-        ));
-    }
-
-    outbound_tile = outbound_tile
-        .child(
-            row()
-                .key("step4-outbound-measure-row")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    col()
-                        .key("step4-depot-clock-field")
-                        .grow(1.0)
-                        .min_w(200.0)
-                        .child(carbon_text_input(
-                            "step4-depot-clock-input",
-                            "車庫発時刻 (HH:mm:ss)",
-                            &state.depot_clock_input,
-                            theme,
-                            |state: &mut AppState| &mut state.depot_clock_input,
-                        )),
-                )
-                .child(
-                    col()
-                        .key("step4-utc-offset-field")
-                        .w(140.0)
-                        .shrink_by(0.0)
-                        .child(carbon_text_input(
-                            "step4-utc-offset-input",
-                            "UTC オフセット (+09:00)",
-                            &state.utc_offset_input,
-                            theme,
-                            |state: &mut AppState| &mut state.utc_offset_input,
-                        )),
-                )
-                .child(carbon_button(
-                    "step4-measure-outbound",
-                    outbound_measure_button_label(measuring_outbound),
-                    ButtonKind::Secondary,
-                    disabled || route_missing,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| state.start_measure_outbound(tx),
-                ))
-                .child(carbon_button(
-                    "step4-refresh-outbound-status",
-                    "保存済み状態を取得",
-                    ButtonKind::Ghost,
-                    disabled || route_missing,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| {
-                        state.start_fetch_outbound_status(true, tx);
-                    },
-                )),
-        )
-        .child(
-            row()
-                .key("step4-outbound-manual-row")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .center_y()
-                .gap(CarbonSpacing::SP_03)
-                .child(
-                    col()
-                        .key("step4-manual-seconds-field")
-                        .grow(1.0)
-                        .min_w(200.0)
-                        .child(carbon_text_input(
-                            "step4-manual-outbound-seconds-input",
-                            "出庫 → 始発駅所要時間（秒）",
-                            &state.manual_outbound_seconds_input,
-                            theme,
-                            |state: &mut AppState| &mut state.manual_outbound_seconds_input,
-                        )),
-                )
-                .child(carbon_button(
-                    "step4-save-manual-outbound",
-                    "手動秒数を保存",
-                    ButtonKind::Secondary,
-                    disabled || route_missing,
-                    theme,
-                    |state: &mut AppState, tx: &mut Tx| state.start_save_manual_outbound(tx),
-                )),
-        )
-        .child(
-            text(if outbound_valid {
-                "出区時刻 = 始発駅発 − 始発駅停車時間 − 出庫時分。「出庫時分を含める」を切り替えた後はプレビューを再生成してください。"
-            } else {
-                "車庫発時刻 (HH:mm:ss) から API 計測するか、秒数を手動保存すると「出庫時分を含める」を ON にできます。"
-            })
-            .key("step4-outbound-hint")
-            .w_full()
-            .min_w(0.0)
-            .wrap()
-            .font(label_style)
-            .color(colors.text_secondary),
-        );
-
+    let action_tile = carbon_tile("step4-action", TileLayer::Layer01, theme).child(action_info);
     let mut result_tile = carbon_tile("step4-result", TileLayer::Layer01, theme);
     if let Some(preview) = &shell.preview {
         let base_time = if preview.fixed_base_time.is_empty() {
@@ -895,59 +444,6 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             result_tile = result_tile.child(warnings);
         }
 
-        if let Some(outbound_preview) = &preview.outbound {
-            let first_dwell = preview
-                .stops
-                .first()
-                .map(|stop| format_dwell_seconds(stop.dwell_millis))
-                .unwrap_or_else(|| "-".to_string());
-            result_tile = result_tile.child(
-                carbon_tile("step4-outbound-preview", TileLayer::Layer02, theme)
-                    .child(
-                        row()
-                            .key("step4-outbound-preview-header")
-                            .w_full()
-                            .min_w(0.0)
-                            .flex_wrap()
-                            .center_y()
-                            .gap(CarbonSpacing::SP_03)
-                            .child(
-                                text("出区プレビュー")
-                                    .key("step4-outbound-preview-title")
-                                    .font(body_style)
-                                    .color(colors.text_primary),
-                            )
-                            .child(carbon_tag(
-                                "step4-outbound-preview-tag",
-                                "出区時刻生成あり",
-                                TagKind::Green,
-                                theme,
-                            )),
-                    )
-                    .child(info_row(
-                        "step4-outbound-preview-outbound-time",
-                        "出庫時刻:",
-                        outbound_preview.outbound_time.clone(),
-                        theme,
-                    ))
-                    .child(info_row(
-                        "step4-outbound-preview-first-departure",
-                        "初発（始発駅発）:",
-                        outbound_preview.first_departure.clone(),
-                        theme,
-                    ))
-                    .child(info_row(
-                        "step4-outbound-preview-duration",
-                        "所要時間:",
-                        format!(
-                            "{}（始発駅停車: {first_dwell}）",
-                            outbound_preview.duration_label
-                        ),
-                        theme,
-                    )),
-            );
-        }
-
         result_tile = result_tile.child(info_row(
             "step4-operation-summary",
             "Operation:",
@@ -963,55 +459,64 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
             theme,
         ));
 
-        let column_header = row()
-            .key("step4-preview-columns")
-            .w_full()
-            .min_w(0.0)
-            .gap(CarbonSpacing::SP_04)
-            .px(CarbonSpacing::SP_04)
-            .py(CarbonSpacing::SP_02)
-            .border_sides([0.0, 0.0, 1.0, 0.0], colors.border_subtle)
-            .child(
-                text("駅名")
-                    .key("step4-preview-col-station")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .font(label_style)
-                    .color(colors.text_secondary),
-            )
-            .child(
-                text("既存着発")
-                    .key("step4-preview-col-existing")
-                    .w(144.0)
-                    .shrink_by(0.0)
-                    .font(label_style)
-                    .color(colors.text_secondary),
-            )
-            .child(
-                text("生成着発")
-                    .key("step4-preview-col-generated")
-                    .w(144.0)
-                    .shrink_by(0.0)
-                    .font(label_style)
-                    .color(colors.text_secondary),
-            )
-            .child(
-                text("番線")
-                    .key("step4-preview-col-platform")
-                    .w(88.0)
-                    .shrink_by(0.0)
-                    .font(label_style)
-                    .color(colors.text_secondary),
-            )
-            .child(
-                text("停車秒数")
-                    .key("step4-preview-col-dwell")
-                    .w(72.0)
-                    .shrink_by(0.0)
-                    .font(label_style)
-                    .color(colors.text_secondary),
-            );
-        result_tile = result_tile.child(column_header);
+        let table_row = |key: &str, values: [String; 8], header: bool| {
+            let mut line = row()
+                .key(key.to_owned())
+                .w_full()
+                .min_w(0.0)
+                .gap(CarbonSpacing::SP_02)
+                .py(CarbonSpacing::SP_03)
+                .fill(if header {
+                    colors.layer_02
+                } else {
+                    colors.layer_01
+                })
+                .border_sides([0.0, 0.0, 1.0, 0.0], colors.border_subtle);
+            for (id, value) in [
+                "station",
+                "existing-arrival",
+                "existing-departure",
+                "arrival",
+                "departure",
+                "platform",
+                "raw",
+                "runtime",
+            ]
+            .into_iter()
+            .zip(values)
+            {
+                line = line.child(
+                    text(value)
+                        .key(format!("{key}-{id}"))
+                        .w(0.0)
+                        .grow(if id == "runtime" || id == "raw" {
+                            1.5
+                        } else {
+                            1.0
+                        })
+                        .min_w(0.0)
+                        .wrap()
+                        .font(if header { label_style } else { body_style })
+                        .color(colors.text_primary),
+                );
+            }
+            line
+        };
+        result_tile = result_tile.child(table_row(
+            "step4-preview-col",
+            [
+                "駅",
+                "既存着",
+                "既存発",
+                "新着",
+                "新発",
+                "番線",
+                "raw ms",
+                "run / dwell ms",
+            ]
+            .map(String::from),
+            true,
+        ));
 
         if preview.stops.is_empty() {
             result_tile = result_tile.child(
@@ -1030,82 +535,31 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
                 .min_w(0.0)
                 .gap(CarbonSpacing::SP_02);
             for (index, stop) in preview.stops.iter().enumerate() {
-                let existing = format_arrival_departure(
-                    stop.existing_arrival.as_deref(),
-                    stop.existing_departure.as_deref(),
-                );
-                let generated = format_arrival_departure(
-                    stop.rounded_arrival.as_deref(),
-                    stop.rounded_departure.as_deref(),
-                );
-                let platform = stop
-                    .updated_platform
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("保持")
-                    .to_string();
-                let dwell = format_dwell_seconds(stop.dwell_millis);
-                let platform_color = if stop.updated_platform.is_some() {
-                    colors.text_primary
-                } else {
-                    colors.text_secondary
-                };
-                stops = stops.child(
-                    row()
-                        .key(format!("step4-preview-stop-{index}"))
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(CarbonSpacing::SP_04)
-                        .center_y()
-                        .px(CarbonSpacing::SP_04)
-                        .py(CarbonSpacing::SP_03)
-                        .fill(colors.layer_02)
-                        .border(1.0, colors.border_subtle)
-                        .child(
-                            text(format!("{}. {}", index + 1, stop.station))
-                                .key(format!("step4-preview-stop-{index}-station"))
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate()
-                                .font(body_style)
-                                .color(colors.text_primary),
-                        )
-                        .child(
-                            text(existing)
-                                .key(format!("step4-preview-stop-{index}-existing"))
-                                .w(144.0)
-                                .shrink_by(0.0)
-                                .truncate()
-                                .font(compact_style)
-                                .color(colors.text_secondary),
-                        )
-                        .child(
-                            text(generated)
-                                .key(format!("step4-preview-stop-{index}-generated"))
-                                .w(144.0)
-                                .shrink_by(0.0)
-                                .truncate()
-                                .font(compact_bold_style)
-                                .color(colors.text_primary),
-                        )
-                        .child(
-                            text(platform)
-                                .key(format!("step4-preview-stop-{index}-platform"))
-                                .w(88.0)
-                                .shrink_by(0.0)
-                                .truncate()
-                                .font(compact_style)
-                                .color(platform_color),
-                        )
-                        .child(
-                            text(dwell)
-                                .key(format!("step4-preview-stop-{index}-dwell"))
-                                .w(72.0)
-                                .shrink_by(0.0)
-                                .font(compact_style)
-                                .color(colors.text_secondary),
+                let millis = |v: Option<i64>| v.map_or_else(|| "-".into(), |ms| ms.to_string());
+                stops = stops.child(table_row(
+                    &format!("step4-preview-stop-{index}"),
+                    [
+                        format!("{}. {}", index + 1, stop.station),
+                        stop.existing_arrival
+                            .as_deref()
+                            .unwrap_or("記載なし")
+                            .into(),
+                        stop.existing_departure
+                            .as_deref()
+                            .unwrap_or("記載なし")
+                            .into(),
+                        stop.rounded_arrival.as_deref().unwrap_or("-").into(),
+                        stop.rounded_departure.as_deref().unwrap_or("-").into(),
+                        stop.updated_platform.as_deref().unwrap_or("保持").into(),
+                        format!(
+                            "{} / {}",
+                            millis(stop.raw_arrival_millis),
+                            millis(stop.raw_departure_millis)
                         ),
-                );
+                        format!("{} / {}", millis(stop.run_millis), stop.dwell_millis),
+                    ],
+                    false,
+                ));
             }
             result_tile = result_tile.child(stops);
         }
@@ -1138,10 +592,445 @@ pub(crate) fn render(state: &AppState, theme: &CarbonTheme) -> El {
         .min_w(0.0)
         .gap(CarbonSpacing::SP_05)
         .child(action_tile)
-        .child(precision_tile)
-        .child(operation_tile)
-        .child(outbound_tile)
         .child(result_tile)
+}
+
+pub(crate) fn operation(state: &AppState, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
+    let body_style = text_style(
+        CarbonTypography::BODY_01.font_size,
+        CarbonTypography::BODY_01.line_height,
+        400.0,
+    );
+    let colors = &theme.colors;
+    let busy = shell.status.is_busy();
+    let disabled = busy || shell.status.is_init_failed();
+    let heading_style = text_style(
+        CarbonTypography::HEADING_02.font_size,
+        CarbonTypography::HEADING_02.line_height,
+        600.0,
+    );
+    let label_style = text_style(
+        CarbonTypography::LABEL_01.font_size,
+        CarbonTypography::LABEL_01.line_height,
+        400.0,
+    );
+    let mut policy_variants: Vec<OperationPolicy> = shell
+        .preview
+        .as_ref()
+        .map(|preview| {
+            preview
+                .policy_choices
+                .iter()
+                .filter_map(|choice| operation_policy_from_choice(choice))
+                .collect()
+        })
+        .unwrap_or_default();
+    if policy_variants.is_empty() {
+        policy_variants = vec![
+            OperationPolicy::Preserve,
+            OperationPolicy::RemoveTargetTrain,
+        ];
+    }
+    let mut policy_buttons = row()
+        .key("step4-policy-buttons")
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(CarbonSpacing::SP_03);
+    for policy in policy_variants {
+        let is_selected = shell.operation_policy == policy;
+        policy_buttons = policy_buttons.child(carbon_button(
+            format!("step4-policy-{}", operation_policy_short_label(policy)),
+            operation_policy_label(policy),
+            if is_selected {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            },
+            disabled,
+            theme,
+            move |state: &mut AppState, tx: &mut Tx| {
+                if state.shell.set_operation_policy(policy) {
+                    tx.instant();
+                }
+            },
+        ));
+    }
+    let operation_note = if shell
+        .preview
+        .as_ref()
+        .is_some_and(|preview| !preview.operation_present)
+    {
+        "この OuDia ファイルには Operation 定義がありません（選択内容は保存時の検証・計画に引き継がれます）。方針切替時は既存の保存状態がクリアされます。"
+    } else {
+        "既存 Operation の扱いを切り替えます。方針を切り替えると Step 9 の保存状態とプレビューがクリアされるため、再度「プレビュー生成」を実行してください。"
+    };
+    let operation_tile = carbon_tile("step4-operation", TileLayer::Layer01, theme)
+        .child(
+            row()
+                .key("step4-operation-header")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .center_y()
+                .justify_between()
+                .gap(CarbonSpacing::SP_03)
+                .child(
+                    row()
+                        .key("step4-operation-heading")
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .center_y()
+                        .gap(CarbonSpacing::SP_03)
+                        .child(
+                            text("Operation 方針")
+                                .key("step4-operation-title")
+                                .font(heading_style)
+                                .color(colors.text_primary)
+                                .nowrap(),
+                        )
+                        .child(carbon_tag(
+                            "step4-operation-policy-badge",
+                            operation_policy_short_label(shell.operation_policy),
+                            TagKind::Blue,
+                            theme,
+                        )),
+                ),
+        )
+        .child(policy_buttons)
+        .child(
+            text(operation_note)
+                .key("step4-operation-note")
+                .w_full()
+                .min_w(0.0)
+                .wrap()
+                .font(label_style)
+                .color(colors.text_secondary),
+        );
+    let outbound_valid = shell
+        .outbound_status
+        .as_ref()
+        .is_some_and(|status| status.valid);
+    let toggle_outbound_disabled = disabled || (!outbound_valid && !shell.generate_outbound);
+    let mut panel=operation_tile
+        .child(
+            row()
+                .key("step4-outbound-toggle-row")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .center_y()
+                .gap(CarbonSpacing::SP_03)
+                .child(carbon_button(
+                    "step4-toggle-generate-outbound",
+                    generate_outbound_button_label(shell.generate_outbound),
+                    if shell.generate_outbound {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                    toggle_outbound_disabled,
+                    theme,
+                    |state: &mut AppState, tx: &mut Tx| {
+                        if state.shell.toggle_generate_outbound() {
+                            tx.instant();
+                        }
+                    },
+                )),
+        )
+        .child(
+            text(if outbound_valid {
+                "出区時刻 = 始発駅発 − 始発駅停車時間 − 出庫時分。「出庫時分を含める」を切り替えた後はプレビューを再生成してください。"
+            } else {
+                "車庫発時刻 (HH:mm:ss) から API 計測するか、秒数を手動保存すると「出庫時分を含める」を ON にできます。"
+            })
+            .key("step4-outbound-hint")
+            .w_full()
+            .min_w(0.0)
+            .wrap()
+            .font(label_style)
+            .color(colors.text_secondary),
+        )
+.child(carbon_button("regenerate-preview","設定を反映してプレビューを生成",ButtonKind::Primary,disabled||!shell.mapping_ready(),theme,|state:&mut AppState,tx:&mut Tx|state.start_preview(tx)));
+    if let Some(preview) = &shell.preview
+        && let Some(outbound_preview) = &preview.outbound
+    {
+        let first_dwell = preview
+            .stops
+            .first()
+            .map(|stop| format_dwell_seconds(stop.dwell_millis))
+            .unwrap_or_else(|| "-".to_string());
+        panel = panel.child(
+            carbon_tile("step4-outbound-preview", TileLayer::Layer02, theme)
+                .child(
+                    row()
+                        .key("step4-outbound-preview-header")
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .center_y()
+                        .gap(CarbonSpacing::SP_03)
+                        .child(
+                            text("出区プレビュー")
+                                .key("step4-outbound-preview-title")
+                                .font(body_style)
+                                .color(colors.text_primary),
+                        )
+                        .child(carbon_tag(
+                            "step4-outbound-preview-tag",
+                            "出区時刻生成あり",
+                            TagKind::Green,
+                            theme,
+                        )),
+                )
+                .child(info_row(
+                    "step4-outbound-preview-outbound-time",
+                    "出区時刻:",
+                    outbound_preview.outbound_time.clone(),
+                    theme,
+                ))
+                .child(info_row(
+                    "step4-outbound-preview-first-departure",
+                    "初発（始発駅発）:",
+                    outbound_preview.first_departure.clone(),
+                    theme,
+                ))
+                .child(info_row(
+                    "step4-outbound-preview-duration",
+                    "所要時間:",
+                    format!(
+                        "{}（始発駅停車: {first_dwell}）",
+                        outbound_preview.duration_label
+                    ),
+                    theme,
+                )),
+        );
+    }
+    panel
+}
+pub(crate) fn outbound(state: &AppState, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
+    let colors = &theme.colors;
+    let busy = shell.status.is_busy();
+    let disabled = busy || shell.status.is_init_failed();
+    let measuring_outbound = shell.status.is_measuring_outbound();
+
+    let heading_style = text_style(
+        CarbonTypography::HEADING_02.font_size,
+        CarbonTypography::HEADING_02.line_height,
+        600.0,
+    );
+    let selected_route = shell.selected_route();
+    let (outbound_tag_label, outbound_tag_kind) = match &shell.outbound_status {
+        Some(status) if status.valid => {
+            (format!("有効: {}", status.duration_label), TagKind::Green)
+        }
+        Some(_) => ("要再計測".to_string(), TagKind::WarmGray),
+        None => ("未計測".to_string(), TagKind::CoolGray),
+    };
+    let first_station_name = shell
+        .outbound_status
+        .as_ref()
+        .map(|status| status.first_station_name.clone())
+        .or_else(|| {
+            selected_route
+                .and_then(|route| route.stations.first())
+                .map(|stop| stop.station_name.clone())
+        })
+        .unwrap_or_else(|| "未取得".to_string());
+    let first_platform_name = shell
+        .outbound_status
+        .as_ref()
+        .map(|status| status.first_platform_name.clone())
+        .or_else(|| {
+            selected_route
+                .and_then(|route| route.stations.first())
+                .map(|stop| stop.platform_name.clone())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "記載なし".to_string());
+    let first_dwell_display = selected_route
+        .and_then(|route| route.stations.first())
+        .map(|stop| format_dwell_seconds(stop.dwell_millis))
+        .unwrap_or_else(|| "-".to_string());
+    let outbound_duration_display = shell
+        .outbound_status
+        .as_ref()
+        .map(|status| status.duration_label.clone())
+        .unwrap_or_else(|| "未測定".to_string());
+    let outbound_source_display = shell
+        .outbound_status
+        .as_ref()
+        .and_then(|status| status.setting.as_ref())
+        .map(|setting| outbound_source_label(setting.source).to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let route_missing = shell.selected_route_id.is_none();
+
+    let mut outbound_tile = carbon_tile("step4-outbound", TileLayer::Layer01, theme)
+        .child(
+            col()
+                .key("step4-outbound-info")
+                .w_full()
+                .min_w(0.0)
+                .gap(CarbonSpacing::SP_03)
+                .child(
+                    row()
+                        .key("step4-outbound-header")
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .center_y()
+                        .gap(CarbonSpacing::SP_03)
+                        .child(
+                            text("出庫・始発駅の時間")
+                                .key("step4-outbound-title")
+                                .font(heading_style)
+                                .color(colors.text_primary)
+                                .nowrap(),
+                        )
+                        .child(carbon_tag(
+                            "step4-outbound-status-tag",
+                            outbound_tag_label,
+                            outbound_tag_kind,
+                            theme,
+                        )),
+                )
+                .child(info_row(
+                    "step4-outbound-station",
+                    "始発駅 / ホーム:",
+                    format!("{first_station_name} / {first_platform_name}"),
+                    theme,
+                ))
+                .child(info_row(
+                    "step4-outbound-duration",
+                    "出庫 → 始発駅所要時間:",
+                    format!(
+                        "{outbound_duration_display}（始発駅停車: {first_dwell_display} / 方式: {outbound_source_display}）"
+                    ),
+                    theme,
+                )),
+        );
+    if let Some(message) = shell
+        .outbound_status
+        .as_ref()
+        .and_then(|status| status.message.clone())
+    {
+        outbound_tile = outbound_tile.child(carbon_inline_notification(
+            "step4-outbound-message",
+            NotificationKind::Warning,
+            "出庫時分の確認が必要です",
+            message,
+            theme,
+        ));
+    }
+    let mut choices = row().w_full().flex_wrap().gap(CarbonSpacing::SP_03);
+    for (id, label, mode) in [
+        ("measure-mode", "測定する", OutboundMode::Measure),
+        ("manual-mode", "手動入力", OutboundMode::Manual),
+    ] {
+        choices = choices.child(carbon_button(
+            id,
+            label,
+            if state.outbound_mode == Some(mode) {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            },
+            disabled,
+            theme,
+            move |state: &mut AppState, tx: &mut Tx| {
+                state.outbound_mode = Some(mode);
+                tx.instant();
+            },
+        ));
+    }
+    outbound_tile = outbound_tile.child(choices.child(carbon_button(
+        "step4-refresh-outbound-status",
+        "保存済み状態を取得",
+        ButtonKind::Ghost,
+        disabled || route_missing,
+        theme,
+        |state: &mut AppState, tx: &mut Tx| {
+            state.start_fetch_outbound_status(true, tx);
+        },
+    )));
+    match state.outbound_mode {
+        None => outbound_tile,
+        Some(OutboundMode::Measure) => outbound_tile.child(
+            row()
+                .key("step4-outbound-measure-row")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .center_y()
+                .gap(CarbonSpacing::SP_03)
+                .child(
+                    col()
+                        .key("step4-depot-clock-field")
+                        .grow(1.0)
+                        .min_w(200.0)
+                        .child(carbon_text_input(
+                            "step4-depot-clock-input",
+                            "車庫発時刻 (HH:mm:ss)",
+                            &state.depot_clock_input,
+                            theme,
+                            |state: &mut AppState| &mut state.depot_clock_input,
+                        )),
+                )
+                .child(
+                    col()
+                        .key("step4-utc-offset-field")
+                        .w(140.0)
+                        .shrink_by(0.0)
+                        .child(carbon_text_input(
+                            "step4-utc-offset-input",
+                            "UTC オフセット (+09:00)",
+                            &state.utc_offset_input,
+                            theme,
+                            |state: &mut AppState| &mut state.utc_offset_input,
+                        )),
+                )
+                .child(carbon_button(
+                    "step4-measure-outbound",
+                    outbound_measure_button_label(measuring_outbound),
+                    ButtonKind::Secondary,
+                    disabled || route_missing,
+                    theme,
+                    |state: &mut AppState, tx: &mut Tx| state.start_measure_outbound(tx),
+                )),
+        ),
+        Some(OutboundMode::Manual) => outbound_tile.child(
+            row()
+                .key("step4-outbound-manual-row")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .center_y()
+                .gap(CarbonSpacing::SP_03)
+                .child(
+                    col()
+                        .key("step4-manual-seconds-field")
+                        .grow(1.0)
+                        .min_w(200.0)
+                        .child(carbon_text_input(
+                            "step4-manual-outbound-seconds-input",
+                            "出庫 → 始発駅所要時間（秒）",
+                            &state.manual_outbound_seconds_input,
+                            theme,
+                            |state: &mut AppState| &mut state.manual_outbound_seconds_input,
+                        )),
+                )
+                .child(carbon_button(
+                    "step4-save-manual-outbound",
+                    "手動秒数を保存",
+                    ButtonKind::Secondary,
+                    disabled || route_missing,
+                    theme,
+                    |state: &mut AppState, tx: &mut Tx| state.start_save_manual_outbound(tx),
+                )),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -1346,13 +1235,13 @@ mod tests {
             find_element(&rt, "step4-missing-prereq-title")
                 .text
                 .as_deref(),
-            Some("Step 3（路線・経路照合）が未完了です")
+            Some("Step 5（列車種別・経路選択）が未完了です")
         );
         assert!(
             find_element(&rt, "step4-missing-prereq-subtitle")
                 .text
                 .as_deref()
-                .is_some_and(|text| text.contains("Step 3"))
+                .is_some_and(|text| text.contains("Step 5"))
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }
@@ -1362,7 +1251,7 @@ mod tests {
         let mut rt = run(step4_fixture());
         assert_eq!(
             find_element(&rt, "generate-preview").label.as_deref(),
-            Some("プレビュー生成")
+            Some("全駅対応を確認してプレビューへ")
         );
         assert_eq!(
             find_element(&rt, "step4-preview-status-text")
@@ -1400,28 +1289,15 @@ mod tests {
         );
 
         assert_eq!(
-            find_element(&rt, "step4-precision-badge-text")
+            find_element(&rt, "step3-train-number-input-label")
                 .text
                 .as_deref(),
-            Some("通常モード (10:00 固定)")
+            Some("列車番号")
         );
-        assert_eq!(
-            find_element(&rt, "step4-train-number-input-label")
-                .text
-                .as_deref(),
-            Some("列車番号（精密入力・再照合）")
+        assert!(
+            find_element(&rt, "generate-preview").rect[1]
+                < find_element(&rt, "section-step-preview").rect[1]
         );
-        assert_eq!(
-            find_element(&rt, "step4-apply-precision").label.as_deref(),
-            Some("列車番号で再照合")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-reset-normal-mode")
-                .label
-                .as_deref(),
-            Some("10:00 固定に戻す")
-        );
-        assert!(find_element(&rt, "step4-reset-normal-mode").disabled);
 
         assert_eq!(
             find_element(&rt, "step4-operation-policy-badge-text")
@@ -1468,6 +1344,7 @@ mod tests {
             find_element(&rt, "step4-toggle-generate-outbound").disabled,
             "未計測の出庫時分は ON にできない"
         );
+        click(&mut rt, "measure-mode");
         assert_eq!(
             find_element(&rt, "step4-depot-clock-input-label")
                 .text
@@ -1490,6 +1367,7 @@ mod tests {
                 .as_deref(),
             Some("保存済み状態を取得")
         );
+        click(&mut rt, "manual-mode");
         assert_eq!(
             find_element(&rt, "step4-manual-outbound-seconds-input-label")
                 .text
@@ -1552,26 +1430,14 @@ mod tests {
             Some("出庫時分を含める: ON")
         );
 
-        // Step 4 の精密入力をトリムして Step 3 入力へ同期する。
-        rt.update(|state, _| {
-            state.step4_train_number_input.replace_text(" 77M ");
-        });
-        rt.frame(1.0 / 60.0);
-        assert!(!find_element(&rt, "step4-reset-normal-mode").disabled);
-        click(&mut rt, "step4-apply-precision");
-        assert_eq!(rt.state.train_number_input.text, "77M");
-
-        // 通常モードへ戻すと両方の列車番号入力がクリアされる。
-        click(&mut rt, "step4-reset-normal-mode");
-        assert!(rt.state.train_number_input.text.is_empty());
-        assert!(rt.state.step4_train_number_input.text.is_empty());
-        assert!(find_element(&rt, "step4-reset-normal-mode").disabled);
+        assert!(!find_element(&rt, "regenerate-preview").disabled);
         assert!(rt.take_duplicate_keys().is_empty());
     }
 
     #[test]
     fn headless_step4_manual_outbound_validation_and_measure_requires_route() {
         let mut rt = run(step4_fixture());
+        click(&mut rt, "manual-mode");
         click(&mut rt, "step4-save-manual-outbound");
         assert_eq!(
             rt.state.shell.status,
@@ -1600,13 +1466,16 @@ mod tests {
             }
         );
 
-        rt.update(|state, _| {
-            state.shell.selected_route_id = None;
+        rt.update(|state, tx| {
+            state.shell.clear_step3_for_snapshot_change();
+            tx.instant();
         });
         rt.frame(1.0 / 60.0);
-        assert!(find_element(&rt, "step4-measure-outbound").disabled);
-        assert!(find_element(&rt, "step4-refresh-outbound-status").disabled);
-        assert!(find_element(&rt, "step4-save-manual-outbound").disabled);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("step4-outbound"))
+        );
         assert!(rt.take_duplicate_keys().is_empty());
     }
 
@@ -1691,53 +1560,51 @@ mod tests {
                 .as_deref(),
             Some("1. 東京")
         );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-0-existing")
-                .text
-                .as_deref(),
-            Some("- / 09:00:00")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-0-generated")
-                .text
-                .as_deref(),
-            Some("- / 10:00:00")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-0-platform")
-                .text
-                .as_deref(),
-            Some("1番線")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-0-dwell")
-                .text
-                .as_deref(),
-            Some("15 秒")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-1-existing")
-                .text
-                .as_deref(),
-            Some("09:02:00 / -")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-1-generated")
-                .text
-                .as_deref(),
-            Some("10:02:00 / -")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-1-platform")
-                .text
-                .as_deref(),
-            Some("保持")
-        );
-        assert_eq!(
-            find_element(&rt, "step4-preview-stop-1-dwell")
-                .text
-                .as_deref(),
-            Some("30 秒")
+        for (i, expected) in [
+            [
+                "記載なし",
+                "09:00:00",
+                "-",
+                "10:00:00",
+                "1番線",
+                "- / 1000",
+                "120000 / 15000",
+            ],
+            [
+                "09:02:00",
+                "記載なし",
+                "10:02:00",
+                "-",
+                "保持",
+                "1000 / -",
+                "- / 30000",
+            ],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut x = find_element(&rt, &format!("step4-preview-stop-{i}-station")).rect[0];
+            for (id, value) in [
+                "existing-arrival",
+                "existing-departure",
+                "arrival",
+                "departure",
+                "platform",
+                "raw",
+                "runtime",
+            ]
+            .iter()
+            .zip(expected)
+            {
+                let cell = find_element(&rt, &format!("step4-preview-stop-{i}-{id}"));
+                assert_eq!(cell.text.as_deref(), Some(*value));
+                assert!(cell.rect[0] > x);
+                x = cell.rect[0];
+            }
+        }
+        assert!(
+            find_element(&rt, "step4-outbound-preview").rect[1]
+                > find_element(&rt, "section-step-operation").rect[1]
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }
