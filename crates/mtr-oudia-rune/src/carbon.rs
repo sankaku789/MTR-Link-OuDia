@@ -210,7 +210,9 @@ impl CarbonTheme {
 pub enum ButtonKind {
     Primary,
     Secondary,
+    Tertiary,
     Ghost,
+    Danger,
 }
 
 /// [`resolve_button_style`] が返すボタンの解決済みスタイル色。
@@ -220,6 +222,8 @@ pub struct ButtonStyle {
     pub hover_bg: Color,
     pub active_bg: Color,
     pub text: Color,
+    pub border: Color,
+    pub border_width: f32,
 }
 
 /// テーマ・ボタン種別・無効状態からボタンの配色を解決する。
@@ -228,20 +232,32 @@ pub fn resolve_button_style(theme: &CarbonTheme, kind: ButtonKind, disabled: boo
 
     if disabled {
         return match kind {
-            ButtonKind::Primary | ButtonKind::Secondary => ButtonStyle {
+            ButtonKind::Primary
+            | ButtonKind::Secondary
+            | ButtonKind::Tertiary
+            | ButtonKind::Danger => ButtonStyle {
                 bg: c.button_disabled,
                 hover_bg: c.button_disabled,
                 active_bg: c.button_disabled,
                 text: c.text_on_color_disabled,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
             },
             ButtonKind::Ghost => ButtonStyle {
                 bg: Color::TRANSPARENT,
                 hover_bg: Color::TRANSPARENT,
                 active_bg: Color::TRANSPARENT,
                 text: c.text_disabled,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
             },
         };
     }
+
+    let link_text = match theme.kind {
+        CarbonThemeKind::Gray100 => Color::srgb(0x78a9ff),
+        CarbonThemeKind::Gray10 => Color::srgb(0x0f62fe),
+    };
 
     match kind {
         ButtonKind::Primary => ButtonStyle {
@@ -249,27 +265,52 @@ pub fn resolve_button_style(theme: &CarbonTheme, kind: ButtonKind, disabled: boo
             hover_bg: c.button_primary_hover,
             active_bg: c.button_primary_active,
             text: c.text_on_color,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
         },
         ButtonKind::Secondary => ButtonStyle {
             bg: c.button_secondary,
             hover_bg: c.button_secondary_hover,
             active_bg: c.button_secondary_active,
             text: c.text_on_color,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+        },
+        ButtonKind::Tertiary => ButtonStyle {
+            bg: Color::TRANSPARENT,
+            hover_bg: c.layer_hover_01,
+            active_bg: match theme.kind {
+                CarbonThemeKind::Gray100 => c.layer_02,
+                CarbonThemeKind::Gray10 => c.border_subtle,
+            },
+            text: link_text,
+            border: link_text,
+            border_width: 1.0,
         },
         ButtonKind::Ghost => {
             // Carbon v11 の Ghost ボタンは透明背景に link-primary 文字色、
             // ホバー・アクティブ時は背景トーンを重ねる。
             let (active_bg, text) = match theme.kind {
-                CarbonThemeKind::Gray100 => (c.layer_02, Color::srgb(0x78a9ff)),
-                CarbonThemeKind::Gray10 => (c.border_subtle, Color::srgb(0x0f62fe)),
+                CarbonThemeKind::Gray100 => (c.layer_02, link_text),
+                CarbonThemeKind::Gray10 => (c.border_subtle, link_text),
             };
             ButtonStyle {
                 bg: Color::TRANSPARENT,
                 hover_bg: c.layer_hover_01,
                 active_bg,
                 text,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
             }
         }
+        ButtonKind::Danger => ButtonStyle {
+            bg: c.support_error,
+            hover_bg: c.support_error.alpha(0.9),
+            active_bg: c.support_error.alpha(0.8),
+            text: c.text_on_color,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+        },
     }
 }
 
@@ -291,6 +332,7 @@ pub fn resolve_tile_bg(theme: &CarbonTheme, layer: TileLayer) -> Color {
 /// Carbon Design System v11 の Tag 種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagKind {
+    Gray,
     Blue,
     Green,
     Red,
@@ -324,7 +366,7 @@ pub fn resolve_tag_style(theme: &CarbonTheme, kind: TagKind) -> TagStyle {
             bg: Color::srgb(0x565151),
             text: Color::srgb(0xe5e0df),
         },
-        (CarbonThemeKind::Gray100, TagKind::CoolGray) => TagStyle {
+        (CarbonThemeKind::Gray100, TagKind::Gray | TagKind::CoolGray) => TagStyle {
             bg: Color::srgb(0x4d5358),
             text: Color::srgb(0xdde1e6),
         },
@@ -344,7 +386,7 @@ pub fn resolve_tag_style(theme: &CarbonTheme, kind: TagKind) -> TagStyle {
             bg: Color::srgb(0xe5e0df),
             text: Color::srgb(0x3c3838),
         },
-        (CarbonThemeKind::Gray10, TagKind::CoolGray) => TagStyle {
+        (CarbonThemeKind::Gray10, TagKind::Gray | TagKind::CoolGray) => TagStyle {
             bg: Color::srgb(0xdde1e6),
             text: Color::srgb(0x343a3f),
         },
@@ -489,12 +531,15 @@ mod tests {
         assert_eq!(CarbonTypography::px(14.0), 14.0);
     }
 
-    const ALL_BUTTON_KINDS: [ButtonKind; 3] = [
+    const ALL_BUTTON_KINDS: [ButtonKind; 5] = [
         ButtonKind::Primary,
         ButtonKind::Secondary,
+        ButtonKind::Tertiary,
         ButtonKind::Ghost,
+        ButtonKind::Danger,
     ];
-    const ALL_TAG_KINDS: [TagKind; 5] = [
+    const ALL_TAG_KINDS: [TagKind; 6] = [
+        TagKind::Gray,
         TagKind::Blue,
         TagKind::Green,
         TagKind::Red,
@@ -537,6 +582,20 @@ mod tests {
             assert_ne!(ghost_enabled.hover_bg, ghost_enabled.text);
             assert_ne!(ghost_enabled.active_bg, ghost_enabled.text);
 
+            let tertiary_enabled = resolve_button_style(&theme, ButtonKind::Tertiary, false);
+            assert_eq!(tertiary_enabled.bg.a, 0.0);
+            assert_eq!(tertiary_enabled.border_width, 1.0);
+            assert_ne!(tertiary_enabled.border, Color::TRANSPARENT);
+            assert_ne!(tertiary_enabled.bg, tertiary_enabled.text);
+            assert_ne!(tertiary_enabled.hover_bg, tertiary_enabled.text);
+            assert_ne!(tertiary_enabled.active_bg, tertiary_enabled.text);
+
+            let danger_enabled = resolve_button_style(&theme, ButtonKind::Danger, false);
+            assert_eq!(danger_enabled.bg, c.support_error);
+            assert_ne!(danger_enabled.bg, danger_enabled.text);
+            assert_ne!(danger_enabled.hover_bg, danger_enabled.text);
+            assert_ne!(danger_enabled.active_bg, danger_enabled.text);
+
             for kind in ALL_BUTTON_KINDS {
                 let disabled_style = resolve_button_style(&theme, kind, true);
                 assert_ne!(
@@ -547,7 +606,10 @@ mod tests {
                 assert_eq!(disabled_style.bg, disabled_style.active_bg);
 
                 match kind {
-                    ButtonKind::Primary | ButtonKind::Secondary => {
+                    ButtonKind::Primary
+                    | ButtonKind::Secondary
+                    | ButtonKind::Tertiary
+                    | ButtonKind::Danger => {
                         assert_eq!(disabled_style.bg, c.button_disabled);
                         assert_eq!(disabled_style.text, c.text_on_color_disabled);
                     }
@@ -608,6 +670,10 @@ mod tests {
         assert_eq!(
             resolve_tag_style(&dark, TagKind::WarmGray).text,
             Color::srgb(0xe5e0df)
+        );
+        assert_eq!(
+            resolve_tag_style(&dark, TagKind::Gray).text,
+            Color::srgb(0xdde1e6)
         );
         assert_eq!(
             resolve_tag_style(&dark, TagKind::CoolGray).text,

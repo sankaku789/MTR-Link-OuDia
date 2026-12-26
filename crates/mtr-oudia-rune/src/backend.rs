@@ -33,6 +33,9 @@ type Service<'a> = ConversionService<
     SafeOudiaWriter,
 >;
 
+/// 常駐バックエンドワーカースレッドの名前。
+pub const BACKEND_WORKER_THREAD_NAME: &str = "rune-backend-tokio";
+
 /// 環境変数の値から設定ファイル (`MtrOudiaConverter/settings.json`) のパスを解決する。
 ///
 /// 優先順位は本体 (`src-tauri/src/lib.rs`) と同じ `APPDATA` → `XDG_CONFIG_HOME` → `HOME/.config` → `.`。
@@ -254,7 +257,7 @@ impl AppBackend {
         let (tx, rx) = mpsc::unbounded();
 
         let worker = std::thread::Builder::new()
-            .name("gpui-backend-tokio".into())
+            .name(BACKEND_WORKER_THREAD_NAME.into())
             .spawn(move || {
                 let service = ConversionService::new(
                     worker_store.clone(),
@@ -723,6 +726,12 @@ fn run_worker_loop(
 mod tests {
     use super::*;
     use mtr_oudia_application::BusinessErrorKind;
+
+    #[test]
+    fn backend_worker_thread_uses_rune_thread_name() {
+        assert_eq!(BACKEND_WORKER_THREAD_NAME, "rune-backend-tokio");
+        assert_ne!(BACKEND_WORKER_THREAD_NAME, "gpui-backend-tokio");
+    }
 
     #[test]
     fn settings_path_from_env_resolves_priority_order() {
