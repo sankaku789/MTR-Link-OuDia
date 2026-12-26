@@ -1,5 +1,7 @@
 //! Rune application shell: header, sidebar, notification banner and five-step panels.
 
+use std::cell::Cell;
+
 use futures::channel::oneshot;
 use mtr_oudia_application::SessionId;
 use rune::{
@@ -13,7 +15,7 @@ use crate::{
     components::{carbon_button, carbon_inline_notification, carbon_tag, carbon_tile, info_row},
     state::{
         AppStep, MtrShellState, ThemePreference, dark_mode_button_label, operation_policy_label,
-        status_notification, theme_badge_label,
+        resolve_theme_kind, status_notification, theme_badge_label,
     },
 };
 
@@ -25,6 +27,10 @@ pub struct AppState {
     pub session_id: Option<SessionId>,
     pub updates: AsyncTaskQueue,
     pub endpoint_input: TextEdit,
+    pub synced_endpoint: Option<String>,
+    pub last_endpoint_input: String,
+    last_env_dark: Cell<bool>,
+    pending_env_dark: Cell<Option<bool>>,
 }
 
 impl Default for AppState {
@@ -35,27 +41,96 @@ impl Default for AppState {
 
 impl AppState {
     fn from_shell(shell: MtrShellState) -> Self {
+        let endpoint_text = shell.selected_endpoint.clone().unwrap_or_default();
         Self {
+            synced_endpoint: shell.selected_endpoint.clone(),
+            last_endpoint_input: endpoint_text.clone(),
+            last_env_dark: Cell::new(shell.os_dark),
+            pending_env_dark: Cell::new(None),
+            endpoint_input: TextEdit::new(endpoint_text),
             shell,
             backend: None,
             session_id: None,
             updates: AsyncTaskQueue::new(),
-            endpoint_input: TextEdit::default(),
         }
     }
 
     pub fn init() -> Self {
-        let (backend, session_id, shell) = match AppBackend::new() {
-            Ok(backend) => {
-                let session_id = backend.create_session();
-                (Some(backend), Some(session_id), MtrShellState::new(Ok(())))
-            }
-            Err(error) => (None, None, MtrShellState::new(Err(error))),
-        };
-        let mut state = Self::from_shell(shell);
-        state.backend = backend;
-        state.session_id = session_id;
+        match AppBackend::new() {
+            Ok(backend) => Self::from_backend(backend),
+            Err(error) => Self::from_shell(MtrShellState::new(Err(error))),
+        }
+    }
+
+    pub(crate) fn from_backend(backend: AppBackend) -> Self {
+        let session_id = backend.create_session();
+        let mut state = Self::from_shell(MtrShellState::new(Ok(())));
+        state.backend = Some(backend);
+        state.session_id = Some(session_id);
+        state.start_initial_settings_load();
         state
+    }
+
+    fn start_initial_settings_load(&mut self) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let generation = self.shell.next_startup_settings_request();
+        let rx = backend.load_startup_settings();
+        self.updates.spawn_oneshot(rx, move |shell, outcome| {
+            if let Ok(Ok(settings)) = outcome {
+                shell.apply_startup_settings_if_current(generation, settings);
+            }
+        });
+    }
+
+    /// 入力欄の現在値を shell の選択接続先へ反映し、変化があれば true を返す。
+    pub fn commit_endpoint_input(&mut self) -> bool {
+        self.last_endpoint_input = self.endpoint_input.text.clone();
+        let trimmed = self.endpoint_input.text.trim().to_string();
+        let changed = if trimmed.is_empty() {
+            if self.shell.selected_endpoint.is_some() {
+                self.shell.apply_selected_endpoint(String::new());
+                true
+            } else {
+                false
+            }
+        } else if self.shell.selected_endpoint.as_deref() != Some(trimmed.as_str()) {
+            self.shell.apply_selected_endpoint(trimmed);
+            true
+        } else {
+            false
+        };
+        self.synced_endpoint = self.shell.selected_endpoint.clone();
+        changed
+    }
+
+    fn sync_endpoint_input(&mut self) -> bool {
+        let mut changed = false;
+        let shell_endpoint = self.shell.selected_endpoint.clone();
+        if self.synced_endpoint != shell_endpoint {
+            let text_value = shell_endpoint.clone().unwrap_or_default();
+            if self.endpoint_input.text != text_value {
+                self.endpoint_input.replace_text(text_value.clone());
+                changed = true;
+            }
+            self.last_endpoint_input = text_value;
+            self.synced_endpoint = shell_endpoint;
+        } else if self.endpoint_input.text != self.last_endpoint_input {
+            self.last_endpoint_input = self.endpoint_input.text.clone();
+            let trimmed = self.endpoint_input.text.trim().to_string();
+            let differs = if trimmed.is_empty() {
+                self.shell.selected_endpoint.is_some()
+            } else {
+                self.shell.selected_endpoint.as_deref() != Some(trimmed.as_str())
+            };
+            if differs {
+                self.shell.apply_selected_endpoint(trimmed);
+                changed = true;
+            }
+            self.synced_endpoint = self.shell.selected_endpoint.clone();
+        }
+        changed
     }
 
     pub fn backend_handle(&self) -> Option<(&AppBackend, SessionId)> {
@@ -92,14 +167,21 @@ pub fn setup(state: &mut AppState, waker: Waker) {
 }
 
 pub fn poll(state: &mut AppState, _seconds: f64, tx: &mut Tx) -> bool {
-    let changed = state.updates.drain_into(&mut state.shell);
+    let mut changed = state.updates.drain_into(&mut state.shell);
+    if let Some(os_dark) = state.pending_env_dark.take()
+        && state.shell.os_dark != os_dark
+    {
+        state.shell.set_os_dark(os_dark);
+        changed = true;
+    }
+    changed |= state.sync_endpoint_input();
     if changed {
         tx.instant();
     }
     changed
 }
 
-fn carbon_text_style(font_size: f32, line_height: f32, weight: f32) -> TextStyle {
+pub(crate) fn carbon_text_style(font_size: f32, line_height: f32, weight: f32) -> TextStyle {
     TextStyle::new(font_size, weight).lh(line_height)
 }
 
@@ -350,7 +432,13 @@ fn step_summary_rows(step: AppStep, shell: &MtrShellState) -> Vec<(&'static str,
     }
 }
 
-fn step_body(step: AppStep, shell: &MtrShellState, theme: &CarbonTheme) -> El {
+fn step_body(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
+    match step {
+        AppStep::Step1Mtr => return crate::step1::render(state, theme),
+        AppStep::Step2Oudia => return crate::step2::render(state, theme),
+        _ => {}
+    }
+    let shell = &state.shell;
     let colors = &theme.colors;
     let label_style = carbon_text_style(
         CarbonTypography::LABEL_01.font_size,
@@ -384,7 +472,8 @@ fn step_body(step: AppStep, shell: &MtrShellState, theme: &CarbonTheme) -> El {
     )
 }
 
-fn step_section(step: AppStep, shell: &MtrShellState, theme: &CarbonTheme) -> El {
+fn step_section(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
+    let shell = &state.shell;
     let colors = &theme.colors;
     let heading_style = carbon_text_style(
         CarbonTypography::HEADING_03.font_size,
@@ -439,7 +528,7 @@ fn step_section(step: AppStep, shell: &MtrShellState, theme: &CarbonTheme) -> El
             .pt(CarbonSpacing::SP_06)
             .border_sides([1.0, 0.0, 0.0, 0.0], colors.border_subtle);
     }
-    section.child(step_body(step, shell, theme))
+    section.child(step_body(state, step, theme))
 }
 
 fn main_area(state: &AppState, theme: &CarbonTheme) -> El {
@@ -461,7 +550,7 @@ fn main_area(state: &AppState, theme: &CarbonTheme) -> El {
             stick_bottom: false,
         });
     for step in AppStep::ALL {
-        steps = steps.child(step_section(step, shell, theme));
+        steps = steps.child(step_section(state, step, theme));
     }
 
     col()
@@ -476,14 +565,20 @@ fn main_area(state: &AppState, theme: &CarbonTheme) -> El {
         .child(steps)
 }
 
-pub fn view(state: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let theme = &state.shell.theme;
+pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let env_dark = cx.system_dark();
+    if env_dark != state.last_env_dark.get() {
+        state.last_env_dark.set(env_dark);
+        state.pending_env_dark.set(Some(env_dark));
+    }
+    let os_dark = state.pending_env_dark.get().unwrap_or(state.shell.os_dark);
+    let theme = CarbonTheme::from_kind(resolve_theme_kind(state.shell.theme_preference, os_dark));
     col()
         .key("app-root")
         .w_full()
         .h_full()
         .fill(theme.colors.background)
-        .child(header(state, theme))
+        .child(header(state, &theme))
         .child(
             row()
                 .key("content")
@@ -491,8 +586,8 @@ pub fn view(state: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(sidebar(state, theme))
-                .child(main_area(state, theme)),
+                .child(sidebar(state, &theme))
+                .child(main_area(state, &theme)),
         )
 }
 
@@ -523,11 +618,15 @@ mod tests {
     };
 
     use futures::channel::oneshot;
-    use mtr_oudia_application::{BusinessError, EndpointDto, SaveReceipt};
+    use mtr_oudia_application::{
+        BusinessError, EndpointDto, MtrEndpoint, SaveReceipt, SettingsRepository,
+    };
     use mtr_oudia_domain::OperationPolicy;
+    use mtr_oudia_infrastructure::JsonSettingsRepository;
     use rune::{Env, Runtime};
 
     use crate::{
+        backend::{AppBackend, rune_ui_state_path},
         carbon::{CarbonThemeKind, NotificationKind, TagKind},
         state::{
             AppStatus, AppStep, ThemePreference, dark_mode_button_label, status_notification,
@@ -568,6 +667,51 @@ mod tests {
                 "timed out waiting for asynchronous update"
             );
             std::thread::yield_now();
+        }
+    }
+
+    fn run_with_env(state: AppState, env_dark: bool) -> Runtime<AppState> {
+        let mut rt = Runtime::new(
+            state,
+            view,
+            crate::DEFAULT_WINDOW_SIZE,
+            Env::new(env_dark, 1.0),
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn pump_until(rt: &mut Runtime<AppState>, condition: impl Fn(&AppState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !condition(&rt.state) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for asynchronous UI update"
+            );
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mtr-oudia-rune-app-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1003,6 +1147,123 @@ mod tests {
                 .text
                 .as_deref(),
             Some("バックグラウンド処理との通信が終了しました。")
+        );
+        assert!(rt.take_duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn headless_system_theme_follows_runtime_os_appearance() {
+        let mut rt = run_with_env(AppState::default(), false);
+        let light_bg = crate::carbon::CarbonTheme::from_kind(CarbonThemeKind::Gray10)
+            .colors
+            .background;
+        let dark_bg = crate::carbon::CarbonTheme::from_kind(CarbonThemeKind::Gray100)
+            .colors
+            .background;
+
+        // 最初のフレームから Cx::system_dark()=false を反映してライト描画する。
+        assert_eq!(
+            find_element(&rt, "theme-badge-text").text.as_deref(),
+            Some("OS 連動・ライト")
+        );
+        assert_eq!(find_element(&rt, "app-root").fill, light_bg);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.shell.os_dark);
+        assert_eq!(rt.state.shell.theme.kind, CarbonThemeKind::Gray10);
+
+        rt.set_system_dark(true);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            find_element(&rt, "theme-badge-text").text.as_deref(),
+            Some("OS 連動・ダーク")
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shell.os_dark);
+        assert_eq!(rt.state.shell.theme.kind, CarbonThemeKind::Gray100);
+        for _ in 0..240 {
+            if find_element(&rt, "app-root").fill == dark_bg {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(find_element(&rt, "app-root").fill, dark_bg);
+
+        // 手動でライト固定にした場合は OS のダーク外観より優先する。
+        rt.update(|state, tx| {
+            state.shell.set_theme_preference(ThemePreference::Light);
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            find_element(&rt, "theme-badge-text").text.as_deref(),
+            Some("ライト")
+        );
+        assert_eq!(find_element(&rt, "app-root").fill, light_bg);
+
+        rt.update(|state, tx| {
+            state.shell.set_theme_preference(ThemePreference::System);
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            find_element(&rt, "theme-badge-text").text.as_deref(),
+            Some("OS 連動・ダーク")
+        );
+        for _ in 0..240 {
+            if find_element(&rt, "app-root").fill == dark_bg {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(find_element(&rt, "app-root").fill, dark_bg);
+        assert!(rt.take_duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn headless_startup_settings_load_populates_shell_and_endpoint_input() {
+        let temp = TempDir(unique_temp_dir("startup-load"));
+        let settings_path = temp.0.join("settings.json");
+        let repository = JsonSettingsRepository::new(&settings_path);
+        repository
+            .save_last_successful_endpoint(&MtrEndpoint::parse("http://127.0.0.1:49182/").unwrap())
+            .unwrap();
+        let oudia_path = temp.0.join("previous.oud2");
+        std::fs::write(
+            rune_ui_state_path(&settings_path),
+            serde_json::to_vec(&serde_json::json!({
+                "last_oudia_path": oudia_path.to_string_lossy(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let backend = AppBackend::new_with_settings_path(settings_path).unwrap();
+        let mut rt = run_with_state(AppState::from_backend(backend));
+        pump_until(&mut rt, |state| {
+            state.shell.selected_endpoint.is_some() && state.shell.last_oudia_path.is_some()
+        });
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(
+            rt.state.shell.selected_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert_eq!(rt.state.endpoint_input.text, "http://127.0.0.1:49182/");
+        assert_eq!(rt.state.shell.last_oudia_path, Some(oudia_path.clone()));
+        assert_eq!(rt.state.shell.oudia_path, Some(oudia_path.clone()));
+        assert_eq!(
+            find_element(&rt, "step-0-summary-0-value").text.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert_eq!(
+            find_element(&rt, "step-1-summary-0-value").text.as_deref(),
+            Some(oudia_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            find_element(&rt, "step-oudia-previous-path-value")
+                .text
+                .as_deref(),
+            Some(oudia_path.to_string_lossy().as_ref())
         );
         assert!(rt.take_duplicate_keys().is_empty());
     }

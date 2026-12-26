@@ -3141,7 +3141,13 @@ dependencies = [
 name = "mtr-oudia-rune"
 version = "2.0.0"
 dependencies = [
+ "futures",
+ "mtr-oudia-application",
+ "mtr-oudia-domain",
+ "mtr-oudia-infrastructure",
  "rune",
+ "serde_json",
+ "tokio",
  "winresource",
 ]
 

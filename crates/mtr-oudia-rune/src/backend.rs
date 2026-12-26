@@ -4,7 +4,12 @@
 //! tokio スレッドで `ConversionService` を保持・実行し、結果を `oneshot::Receiver` で返す。
 
 use std::{
-    ffi::OsString, future::Future, path::PathBuf, sync::Arc, thread::JoinHandle, time::Duration,
+    ffi::OsString,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use futures::{
@@ -16,7 +21,8 @@ use futures::{
 use mtr_oudia_application::{
     BusinessError, CandidateId, ConversionService, ConversionSessionStore, EndpointDto,
     InspectionDto, ManualMappingInput, MtrEndpoint, OutboundStatusDto, PreviewDto, PreviewId,
-    RouteCandidateDto, RouteDto, RouteStationDto, SaveReceipt, SessionId, SnapshotDto,
+    RouteCandidateDto, RouteDto, RouteStationDto, SaveReceipt, SessionId, SettingsRepository,
+    SnapshotDto,
 };
 use mtr_oudia_domain::OperationPolicy;
 use mtr_oudia_infrastructure::{
@@ -33,8 +39,75 @@ type Service<'a> = ConversionService<
     SafeOudiaWriter,
 >;
 
+const RUNE_UI_STATE_FILE: &str = "rune-ui-state.json";
+
 /// 常駐バックエンドワーカースレッドの名前。
 pub const BACKEND_WORKER_THREAD_NAME: &str = "rune-backend-tokio";
+
+/// 起動時に Rune フロントエンドへ読み込む保存済み設定。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartupSettings {
+    pub last_endpoint: Option<String>,
+    pub last_oudia_path: Option<PathBuf>,
+    pub diagnostics: Vec<String>,
+}
+
+fn io_business_error(error: std::io::Error) -> BusinessError {
+    BusinessError {
+        kind: if error.kind() == std::io::ErrorKind::PermissionDenied {
+            mtr_oudia_application::BusinessErrorKind::Permission
+        } else {
+            mtr_oudia_application::BusinessErrorKind::Io
+        },
+        message: "ファイル操作に失敗しました".into(),
+        detail: Some(error.to_string()),
+    }
+}
+
+/// Rune フロントエンド固有の UI 状態ファイルパス（既存 settings.json と同じディレクトリ）。
+pub fn rune_ui_state_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name(RUNE_UI_STATE_FILE)
+}
+
+fn load_last_oudia_path(settings_path: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(rune_ui_state_path(settings_path)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let raw = value.get("last_oudia_path")?.as_str()?;
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+fn save_last_oudia_path_file(settings_path: &Path, oudia_path: &Path) -> Result<(), BusinessError> {
+    let path = rune_ui_state_path(settings_path);
+    let mut value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let text = oudia_path.to_string_lossy();
+    if value
+        .get("last_oudia_path")
+        .and_then(serde_json::Value::as_str)
+        == Some(text.as_ref())
+    {
+        return Ok(());
+    }
+    value["last_oudia_path"] = serde_json::Value::String(text.into_owned());
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|_| BusinessError {
+        kind: mtr_oudia_application::BusinessErrorKind::Internal,
+        message: "UI 状態を保存できません".into(),
+        detail: None,
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io_business_error)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, bytes).map_err(io_business_error)?;
+    std::fs::rename(temporary, &path).map_err(io_business_error)
+}
 
 /// 環境変数の値から設定ファイル (`MtrOudiaConverter/settings.json`) のパスを解決する。
 ///
@@ -148,6 +221,15 @@ pub fn snapshot_routes_changed(old: &SnapshotDto, new: &SnapshotDto) -> bool {
 }
 
 enum BackendCommand {
+    LoadStartupSettings {
+        settings_path: PathBuf,
+        reply: oneshot::Sender<Result<StartupSettings, BusinessError>>,
+    },
+    SaveLastOudiaPath {
+        settings_path: PathBuf,
+        path: PathBuf,
+        reply: oneshot::Sender<Result<(), BusinessError>>,
+    },
     DetectMtrEndpoint {
         session_id: SessionId,
         reply: oneshot::Sender<Result<Vec<EndpointDto>, BusinessError>>,
@@ -217,6 +299,7 @@ struct BackendInner {
     store: ConversionSessionStore,
     tx: Option<mpsc::UnboundedSender<BackendCommand>>,
     worker: Option<JoinHandle<()>>,
+    settings_path: PathBuf,
 }
 
 impl Drop for BackendInner {
@@ -239,6 +322,10 @@ pub struct AppBackend {
 impl AppBackend {
     /// 本体 (`src-tauri`) と同じ adapter 構成で `ConversionService` と常駐 tokio スレッドを起動する。
     pub fn new() -> Result<Self, String> {
+        Self::new_with_settings_path(settings_path())
+    }
+
+    pub(crate) fn new_with_settings_path(settings_path: PathBuf) -> Result<Self, String> {
         let client = ReqwestMtrApiClient::new().map_err(|error| error.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -249,7 +336,7 @@ impl AppBackend {
         let minecraft_log =
             FileMinecraftLogProvider::new(minecraft_log_paths()).with_running_minecraft();
         let repository = FileOudiaRepository;
-        let settings = JsonSettingsRepository::new(settings_path());
+        let settings = JsonSettingsRepository::new(settings_path.clone());
         let saver = SafeOudiaWriter::new();
 
         let store = ConversionSessionStore::new(16);
@@ -277,7 +364,32 @@ impl AppBackend {
                 store,
                 tx: Some(tx),
                 worker: Some(worker),
+                settings_path,
             }),
+        })
+    }
+
+    /// 保存済み設定（接続先と Rune UI の前回 OuDia パス）を非同期に読み込む。
+    pub fn load_startup_settings(
+        &self,
+    ) -> oneshot::Receiver<Result<StartupSettings, BusinessError>> {
+        let settings_path = self.inner.settings_path.clone();
+        self.dispatch(move |reply| BackendCommand::LoadStartupSettings {
+            settings_path,
+            reply,
+        })
+    }
+
+    /// 次回起動時のために、最後に選択した OuDia ファイルパスを保存する。
+    pub fn save_last_oudia_path(
+        &self,
+        path: PathBuf,
+    ) -> oneshot::Receiver<Result<(), BusinessError>> {
+        let settings_path = self.inner.settings_path.clone();
+        self.dispatch(move |reply| BackendCommand::SaveLastOudiaPath {
+            settings_path,
+            path,
+            reply,
         })
     }
 
@@ -292,6 +404,14 @@ impl AppBackend {
         session_id: SessionId,
     ) -> oneshot::Receiver<Result<Vec<EndpointDto>, BusinessError>> {
         self.dispatch(|reply| BackendCommand::DetectMtrEndpoint { session_id, reply })
+    }
+
+    /// MTR エンドポイントを自動検出する。
+    pub fn discover_endpoints(
+        &self,
+        session_id: SessionId,
+    ) -> oneshot::Receiver<Result<Vec<EndpointDto>, BusinessError>> {
+        self.detect_mtr_endpoint(session_id)
     }
 
     /// 指定エンドポイント・ディメンションの MTR スナップショットを取得する。
@@ -309,6 +429,16 @@ impl AppBackend {
         })
     }
 
+    /// 指定エンドポイント・ディメンションの MTR スナップショットを取得する。
+    pub fn fetch_snapshot(
+        &self,
+        session_id: SessionId,
+        endpoint: MtrEndpoint,
+        dimension: u32,
+    ) -> oneshot::Receiver<Result<SnapshotDto, BusinessError>> {
+        self.fetch_mtr_snapshot(session_id, endpoint, dimension)
+    }
+
     /// 既存の `previous` と駅・路線データを比較しながら最大 30 秒間ポーリングし、変化時のみセッションを更新する。
     pub fn refresh_mtr_snapshot(
         &self,
@@ -324,6 +454,17 @@ impl AppBackend {
             previous,
             reply,
         })
+    }
+
+    /// キャッシュ更新を待機してからスナップショットを再取得する。
+    pub fn refresh_snapshot_waiting_cache(
+        &self,
+        session_id: SessionId,
+        endpoint: MtrEndpoint,
+        dimension: u32,
+        previous: SnapshotDto,
+    ) -> oneshot::Receiver<Result<RefreshSnapshotOutcome, BusinessError>> {
+        self.refresh_mtr_snapshot(session_id, endpoint, dimension, previous)
     }
 
     /// 指定された OuDia (.oud2) ファイルを読み込み、解析結果を返す。
@@ -528,6 +669,38 @@ fn run_worker_loop(
             };
 
             match cmd {
+                BackendCommand::LoadStartupSettings {
+                    settings_path,
+                    reply,
+                } => {
+                    in_flight.push(
+                        async move {
+                            let repository = JsonSettingsRepository::new(settings_path.clone());
+                            let result = repository.load().map(|snapshot| StartupSettings {
+                                last_endpoint: snapshot
+                                    .last_endpoint
+                                    .filter(|value| !value.trim().is_empty()),
+                                last_oudia_path: load_last_oudia_path(&settings_path),
+                                diagnostics: snapshot.diagnostics,
+                            });
+                            let _ = reply.send(result);
+                        }
+                        .boxed_local(),
+                    );
+                }
+                BackendCommand::SaveLastOudiaPath {
+                    settings_path,
+                    path,
+                    reply,
+                } => {
+                    in_flight.push(
+                        async move {
+                            let result = save_last_oudia_path_file(&settings_path, &path);
+                            let _ = reply.send(result);
+                        }
+                        .boxed_local(),
+                    );
+                }
                 BackendCommand::DetectMtrEndpoint { session_id, reply } => {
                     in_flight.push(
                         async move {
@@ -972,5 +1145,82 @@ mod tests {
             unchanged_outcome,
             RefreshSnapshotOutcome::Unchanged
         ));
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mtr-oudia-rune-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn startup_settings_loads_endpoint_and_round_trips_rune_ui_state() {
+        let temp = TempDir(unique_temp_dir("startup-settings"));
+        let settings_path = temp.0.join("settings.json");
+        let repository = JsonSettingsRepository::new(&settings_path);
+        repository
+            .save_last_successful_endpoint(&MtrEndpoint::parse("http://127.0.0.1:49182/").unwrap())
+            .unwrap();
+
+        let backend = AppBackend::new_with_settings_path(settings_path.clone()).unwrap();
+        let loaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("load");
+        assert_eq!(
+            loaded.last_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert!(loaded.last_oudia_path.is_none());
+        assert!(loaded.diagnostics.is_empty());
+
+        let oudia_path = temp.0.join("line.oud2");
+        futures::executor::block_on(backend.save_last_oudia_path(oudia_path.clone()))
+            .expect("reply")
+            .expect("save");
+        let reloaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("reload");
+        assert_eq!(reloaded.last_oudia_path, Some(oudia_path));
+        assert_eq!(
+            reloaded.last_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+
+        let state_path = rune_ui_state_path(&settings_path);
+        assert_eq!(state_path, temp.0.join("rune-ui-state.json"));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            value.get("last_oudia_path").and_then(|v| v.as_str()),
+            Some(temp.0.join("line.oud2").to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn startup_settings_tolerates_malformed_rune_ui_state() {
+        let temp = TempDir(unique_temp_dir("malformed-ui-state"));
+        let settings_path = temp.0.join("settings.json");
+        std::fs::write(rune_ui_state_path(&settings_path), b"not json").unwrap();
+        let backend = AppBackend::new_with_settings_path(settings_path).unwrap();
+        let loaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("load");
+        assert!(loaded.last_endpoint.is_none());
+        assert!(loaded.last_oudia_path.is_none());
     }
 }

@@ -12,7 +12,7 @@ use mtr_oudia_application::{
 };
 use mtr_oudia_domain::OperationPolicy;
 
-use crate::backend::{RefreshSnapshotOutcome, format_business_error};
+use crate::backend::{RefreshSnapshotOutcome, StartupSettings, format_business_error};
 use crate::carbon::{CarbonTheme, CarbonThemeKind, NotificationKind, TagKind};
 
 /// ウィザード全体の 5 ステップを表す列挙型。
@@ -526,6 +526,14 @@ pub fn inspect_button_label(inspecting: bool) -> &'static str {
     }
 }
 
+pub fn reanalyze_button_label(inspecting: bool) -> &'static str {
+    if inspecting {
+        "解析中..."
+    } else {
+        "再解析"
+    }
+}
+
 pub fn find_candidates_button_label(finding: bool) -> &'static str {
     if finding {
         "検索中..."
@@ -809,6 +817,7 @@ pub struct MtrShellState {
     pub dimension: u32,
     pub snapshot: Option<SnapshotDto>,
     pub oudia_path: Option<PathBuf>,
+    pub last_oudia_path: Option<PathBuf>,
     pub inspection: Option<InspectionDto>,
     pub selected_route_id: Option<String>,
     pub selected_diagram_index: Option<usize>,
@@ -823,6 +832,10 @@ pub struct MtrShellState {
     pub preview: Option<PreviewDto>,
     pub save_receipt: Option<SaveReceipt>,
     pub status: AppStatus,
+    pub detect_generation: u64,
+    pub snapshot_generation: u64,
+    pub inspection_generation: u64,
+    pub settings_generation: u64,
 }
 
 impl MtrShellState {
@@ -846,6 +859,7 @@ impl MtrShellState {
             dimension: 0,
             snapshot: None,
             oudia_path: None,
+            last_oudia_path: None,
             inspection: None,
             selected_route_id: None,
             selected_diagram_index: None,
@@ -860,7 +874,55 @@ impl MtrShellState {
             preview: None,
             save_receipt: None,
             status,
+            detect_generation: 0,
+            snapshot_generation: 0,
+            inspection_generation: 0,
+            settings_generation: 0,
         }
+    }
+
+    pub fn next_detect_request(&mut self) -> u64 {
+        self.detect_generation = self.detect_generation.wrapping_add(1);
+        self.detect_generation
+    }
+
+    pub fn is_current_detect_request(&self, generation: u64) -> bool {
+        self.detect_generation == generation
+    }
+
+    pub fn next_snapshot_request(&mut self) -> u64 {
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
+        self.snapshot_generation
+    }
+
+    pub fn is_current_snapshot_request(&self, generation: u64) -> bool {
+        self.snapshot_generation == generation
+    }
+
+    pub fn invalidate_snapshot_request(&mut self) {
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
+    }
+
+    pub fn next_inspection_request(&mut self) -> u64 {
+        self.inspection_generation = self.inspection_generation.wrapping_add(1);
+        self.inspection_generation
+    }
+
+    pub fn is_current_inspection_request(&self, generation: u64) -> bool {
+        self.inspection_generation == generation
+    }
+
+    pub fn next_startup_settings_request(&mut self) -> u64 {
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+        self.settings_generation
+    }
+
+    pub fn invalidate_startup_settings(&mut self) {
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+    }
+
+    pub fn is_current_startup_settings_request(&self, generation: u64) -> bool {
+        self.settings_generation == generation
     }
 
     pub fn sync_theme(&mut self) {
@@ -942,12 +1004,19 @@ impl MtrShellState {
     }
 
     pub fn apply_selected_endpoint(&mut self, endpoint: String) {
-        if self.selected_endpoint.as_deref() != Some(endpoint.as_str()) {
+        let endpoint = if endpoint.trim().is_empty() {
+            None
+        } else {
+            Some(endpoint)
+        };
+        if self.selected_endpoint != endpoint {
             self.snapshot = None;
             self.dimension = 0;
             self.clear_step3_for_snapshot_change();
+            self.invalidate_snapshot_request();
+            self.invalidate_startup_settings();
         }
-        self.selected_endpoint = Some(endpoint);
+        self.selected_endpoint = endpoint;
     }
 
     pub fn apply_detection_result(&mut self, result: Result<Vec<EndpointDto>, BusinessError>) {
@@ -982,6 +1051,46 @@ impl MtrShellState {
         }
     }
 
+    pub fn apply_detection_result_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<EndpointDto>, BusinessError>,
+    ) -> bool {
+        if !self.is_current_detect_request(generation) {
+            return false;
+        }
+        self.apply_detection_result(result);
+        true
+    }
+
+    pub fn apply_startup_settings_if_current(
+        &mut self,
+        generation: u64,
+        settings: StartupSettings,
+    ) -> bool {
+        if !self.is_current_startup_settings_request(generation) {
+            return false;
+        }
+        if let Some(endpoint) = settings
+            .last_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            self.apply_selected_endpoint(endpoint.to_string());
+        }
+        if let Some(path) = settings
+            .last_oudia_path
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            self.last_oudia_path = Some(path.clone());
+            if self.oudia_path.is_none() {
+                self.oudia_path = Some(path);
+            }
+        }
+        true
+    }
+
     pub fn apply_snapshot_result(
         &mut self,
         dimension: u32,
@@ -1004,6 +1113,19 @@ impl MtrShellState {
                 self.status = AppStatus::FetchError { title, detail };
             }
         }
+    }
+
+    pub fn apply_snapshot_result_if_current(
+        &mut self,
+        generation: u64,
+        dimension: u32,
+        result: Result<SnapshotDto, BusinessError>,
+    ) -> bool {
+        if !self.is_current_snapshot_request(generation) {
+            return false;
+        }
+        self.apply_snapshot_result(dimension, result);
+        true
     }
 
     pub fn apply_refresh_snapshot_result(
@@ -1034,6 +1156,19 @@ impl MtrShellState {
         }
     }
 
+    pub fn apply_refresh_snapshot_result_if_current(
+        &mut self,
+        generation: u64,
+        dimension: u32,
+        result: Result<RefreshSnapshotOutcome, BusinessError>,
+    ) -> bool {
+        if !self.is_current_snapshot_request(generation) {
+            return false;
+        }
+        self.apply_refresh_snapshot_result(dimension, result);
+        true
+    }
+
     pub fn apply_inspection_result(
         &mut self,
         path: PathBuf,
@@ -1044,6 +1179,7 @@ impl MtrShellState {
                 let file_type = dto.file_type.clone();
                 let station_count = dto.station_count;
                 let diagram_count = dto.diagrams.len();
+                self.last_oudia_path = Some(path.clone());
                 self.oudia_path = Some(path);
                 self.inspection = Some(dto);
                 self.clear_step3_for_inspection_change();
@@ -1058,6 +1194,19 @@ impl MtrShellState {
                 self.status = AppStatus::InspectError { title, detail };
             }
         }
+    }
+
+    pub fn apply_inspection_result_if_current(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        result: Result<InspectionDto, BusinessError>,
+    ) -> bool {
+        if !self.is_current_inspection_request(generation) {
+            return false;
+        }
+        self.apply_inspection_result(path, result);
+        true
     }
 
     pub fn select_route(&mut self, route_id: String) -> bool {
@@ -3252,5 +3401,137 @@ mod tests {
         assert_eq!(state.searched_train_number.as_deref(), Some("001M"));
         state.clear_candidate_selection();
         assert!(state.searched_train_number.is_none());
+    }
+
+    #[test]
+    fn request_generation_guards_drop_stale_detection_snapshot_and_inspection_results() {
+        let mut state = MtrShellState::new(Ok(()));
+
+        let stale_detect = state.next_detect_request();
+        let current_detect = state.next_detect_request();
+        assert!(!state.apply_detection_result_if_current(
+            stale_detect,
+            Ok(vec![EndpointDto {
+                url: "http://127.0.0.1:49182/".to_string(),
+            }]),
+        ));
+        assert!(state.selected_endpoint.is_none());
+        assert!(state.apply_detection_result_if_current(
+            current_detect,
+            Ok(vec![EndpointDto {
+                url: "http://127.0.0.1:49183/".to_string(),
+            }]),
+        ));
+        assert_eq!(
+            state.selected_endpoint.as_deref(),
+            Some("http://127.0.0.1:49183/")
+        );
+
+        let stale_snapshot = state.next_snapshot_request();
+        let current_snapshot = state.next_snapshot_request();
+        assert!(!state.apply_snapshot_result_if_current(
+            stale_snapshot,
+            0,
+            Ok(dummy_snapshot(vec![("古い路線", 5)])),
+        ));
+        assert!(state.snapshot.is_none());
+        assert!(state.apply_snapshot_result_if_current(
+            current_snapshot,
+            2,
+            Ok(dummy_snapshot(vec![("新しい路線", 7)])),
+        ));
+        assert_eq!(state.dimension, 2);
+        assert_eq!(
+            state.snapshot.as_ref().unwrap().routes[0].name,
+            "新しい路線"
+        );
+
+        let stale_refresh = state.next_snapshot_request();
+        let current_refresh = state.next_snapshot_request();
+        assert!(!state.apply_refresh_snapshot_result_if_current(
+            stale_refresh,
+            0,
+            Ok(RefreshSnapshotOutcome::Unchanged),
+        ));
+        assert_ne!(state.status, AppStatus::RefreshUnchanged);
+        assert!(state.apply_refresh_snapshot_result_if_current(
+            current_refresh,
+            2,
+            Ok(RefreshSnapshotOutcome::Unchanged),
+        ));
+        assert_eq!(state.status, AppStatus::RefreshUnchanged);
+
+        let stale_inspect = state.next_inspection_request();
+        let current_inspect = state.next_inspection_request();
+        assert!(!state.apply_inspection_result_if_current(
+            stale_inspect,
+            PathBuf::from("/tmp/old.oud2"),
+            Ok(dummy_inspection("OuDiaSecond.1.16", Some("古い線"), 2)),
+        ));
+        assert!(state.inspection.is_none());
+        assert!(state.apply_inspection_result_if_current(
+            current_inspect,
+            PathBuf::from("/tmp/new.oud2"),
+            Ok(dummy_inspection("OuDiaSecond.1.16", Some("新しい線"), 4)),
+        ));
+        assert_eq!(state.oudia_path, Some(PathBuf::from("/tmp/new.oud2")));
+        assert_eq!(state.last_oudia_path, Some(PathBuf::from("/tmp/new.oud2")));
+        assert_eq!(state.inspection.as_ref().unwrap().station_count, 4);
+    }
+
+    #[test]
+    fn startup_settings_apply_reflects_endpoint_and_last_oudia_path_once() {
+        let mut state = MtrShellState::new(Ok(()));
+        let generation = state.next_startup_settings_request();
+        assert!(state.apply_startup_settings_if_current(
+            generation,
+            StartupSettings {
+                last_endpoint: Some(" http://127.0.0.1:49182/ ".to_string()),
+                last_oudia_path: Some(PathBuf::from("/tmp/previous.oud2")),
+                diagnostics: Vec::new(),
+            },
+        ));
+        assert_eq!(
+            state.selected_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert_eq!(
+            state.last_oudia_path,
+            Some(PathBuf::from("/tmp/previous.oud2"))
+        );
+        assert_eq!(state.oudia_path, Some(PathBuf::from("/tmp/previous.oud2")));
+        assert_eq!(state.status, AppStatus::Idle);
+
+        // ユーザー操作などで世代が進んだ後は古い起動時設定を適用しない。
+        state.invalidate_startup_settings();
+        assert!(!state.apply_startup_settings_if_current(
+            generation,
+            StartupSettings {
+                last_endpoint: Some("http://127.0.0.1:49199/".to_string()),
+                last_oudia_path: Some(PathBuf::from("/tmp/stale.oud2")),
+                diagnostics: Vec::new(),
+            },
+        ));
+        assert_eq!(
+            state.selected_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert_eq!(
+            state.last_oudia_path,
+            Some(PathBuf::from("/tmp/previous.oud2"))
+        );
+    }
+
+    #[test]
+    fn applying_empty_endpoint_clears_selection_snapshot_and_invalidates_requests() {
+        let mut state = MtrShellState::new(Ok(()));
+        state.selected_endpoint = Some("http://127.0.0.1:49182/".to_string());
+        state.apply_snapshot_result(0, Ok(dummy_snapshot(vec![("山手線", 30)])));
+        let generation = state.snapshot_generation;
+        state.apply_selected_endpoint(String::new());
+        assert!(state.selected_endpoint.is_none());
+        assert!(state.snapshot.is_none());
+        assert_eq!(state.dimension, 0);
+        assert!(state.snapshot_generation > generation);
     }
 }

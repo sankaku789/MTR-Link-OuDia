@@ -6,6 +6,8 @@ pub mod backend;
 pub mod carbon;
 pub mod components;
 pub mod state;
+pub mod step1;
+pub mod step2;
 
 pub use app::{AppState, app_spec, poll, setup, view};
 pub use carbon::{
@@ -16,6 +18,7 @@ pub use carbon::{
 pub use components::{
     carbon_button, carbon_inline_notification, carbon_tag, carbon_text_input, carbon_tile, info_row,
 };
+pub use state::reanalyze_button_label;
 pub use state::{AppStatus, AppStep, MtrShellState, ThemePreference};
 
 pub const MIN_WINDOW_SIZE: (f32, f32) = (800.0, 560.0);
