@@ -841,6 +841,7 @@ pub struct MtrShellState {
     pub outbound_measure_generation: u64,
     pub outbound_manual_generation: u64,
     pub preview_generation: u64,
+    pub save_generation: u64,
 }
 
 impl MtrShellState {
@@ -888,6 +889,7 @@ impl MtrShellState {
             outbound_measure_generation: 0,
             outbound_manual_generation: 0,
             preview_generation: 0,
+            save_generation: 0,
         }
     }
 
@@ -998,6 +1000,32 @@ impl MtrShellState {
 
     pub fn invalidate_preview_request(&mut self) {
         self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.invalidate_save_request();
+    }
+
+    pub fn next_save_request(&mut self) -> u64 {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.save_generation
+    }
+
+    pub fn is_current_save_request(&self, generation: u64) -> bool {
+        self.save_generation == generation
+    }
+
+    pub fn invalidate_save_request(&mut self) {
+        self.save_generation = self.save_generation.wrapping_add(1);
+    }
+
+    pub fn apply_save_result_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<SaveReceipt, BusinessError>,
+    ) -> bool {
+        if !self.is_current_save_request(generation) {
+            return false;
+        }
+        self.apply_save_result(result);
+        true
     }
 
     pub fn sync_theme(&mut self) {
@@ -1627,6 +1655,7 @@ impl MtrShellState {
                 let warning_count = dto.warnings.len();
                 self.preview = Some(dto);
                 self.save_receipt = None;
+                self.invalidate_save_request();
                 self.status = AppStatus::PreviewSuccess {
                     stop_count,
                     warning_count,

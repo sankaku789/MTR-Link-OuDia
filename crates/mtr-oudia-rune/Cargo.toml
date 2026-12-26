@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [[bin]]
-name = "mtr-link-oudia-rune"
+name = "mtr-link-oudia"
 path = "src/main.rs"
 
 [dependencies]

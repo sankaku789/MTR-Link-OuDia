@@ -1,5 +1,5 @@
 fn main() {
-    let icon = "../mtr-oudia-gpui/assets/icon.ico";
+    let icon = "assets/icon.ico";
     println!("cargo:rerun-if-changed={icon}");
 
     #[cfg(windows)]

@@ -11,11 +11,11 @@ use rune::{
 use crate::{
     async_bridge::AsyncTaskQueue,
     backend::AppBackend,
-    carbon::{ButtonKind, CarbonSpacing, CarbonTheme, CarbonTypography, TagKind, TileLayer},
-    components::{carbon_button, carbon_inline_notification, carbon_tag, carbon_tile, info_row},
+    carbon::{ButtonKind, CarbonSpacing, CarbonTheme, CarbonTypography, TagKind},
+    components::{carbon_button, carbon_inline_notification, carbon_tag},
     state::{
-        AppStep, MtrShellState, ThemePreference, dark_mode_button_label, operation_policy_label,
-        resolve_theme_kind, status_notification, theme_badge_label,
+        AppStep, MtrShellState, ThemePreference, dark_mode_button_label, resolve_theme_kind,
+        status_notification, theme_badge_label,
     },
 };
 
@@ -366,122 +366,14 @@ fn sidebar(state: &AppState, theme: &CarbonTheme) -> El {
     panel
 }
 
-fn step_summary_rows(step: AppStep, shell: &MtrShellState) -> Vec<(&'static str, String)> {
-    match step {
-        AppStep::Step1Mtr => {
-            let endpoint = shell
-                .selected_endpoint
-                .clone()
-                .unwrap_or_else(|| "未選択".to_string());
-            let snapshot = match &shell.snapshot {
-                Some(snapshot) => {
-                    let stop_count: usize = snapshot
-                        .routes
-                        .iter()
-                        .map(|route| route.station_count)
-                        .sum();
-                    format!("{} 路線 / {stop_count} 駅", snapshot.routes.len())
-                }
-                None => "未取得".to_string(),
-            };
-            vec![("接続先:", endpoint), ("取得結果:", snapshot)]
-        }
-        AppStep::Step2Oudia => {
-            let path = shell
-                .oudia_path
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "未選択".to_string());
-            let inspection = match &shell.inspection {
-                Some(inspection) => format!(
-                    "{} / {} 駅 / {} ダイヤ",
-                    inspection.file_type,
-                    inspection.station_count,
-                    inspection.diagrams.len()
-                ),
-                None => "未解析".to_string(),
-            };
-            vec![("OuDia ファイル:", path), ("解析結果:", inspection)]
-        }
-        AppStep::Step3RouteMatch => {
-            let route = shell
-                .selected_route()
-                .map(|route| route.name.clone())
-                .or_else(|| shell.selected_route_id.clone())
-                .unwrap_or_else(|| "未選択".to_string());
-            let selected = shell
-                .selected_candidate_id
-                .as_ref()
-                .map_or("なし", |id| id.0.as_str());
-            let candidates = format!("{} 件 / 選択中: {selected}", shell.route_candidates.len());
-            vec![("選択路線:", route), ("候補:", candidates)]
-        }
-        AppStep::Step4Preview => {
-            let preview = match &shell.preview {
-                Some(preview) => format!(
-                    "{} 駅 / 警告 {} 件",
-                    preview.stops.len(),
-                    preview.warnings.len()
-                ),
-                None => "未生成".to_string(),
-            };
-            let policy = format!(
-                "{} / 出庫時分: {}",
-                operation_policy_label(shell.operation_policy),
-                if shell.generate_outbound { "ON" } else { "OFF" }
-            );
-            vec![("プレビュー:", preview), ("設定:", policy)]
-        }
-        AppStep::Step5Save => {
-            let receipt = match &shell.save_receipt {
-                Some(receipt) => format!("{} ({} bytes)", receipt.output_path, receipt.bytes),
-                None => "未保存".to_string(),
-            };
-            vec![("保存結果:", receipt)]
-        }
-    }
-}
-
 fn step_body(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
     match step {
-        AppStep::Step1Mtr => return crate::step1::render(state, theme),
-        AppStep::Step2Oudia => return crate::step2::render(state, theme),
-        AppStep::Step3RouteMatch => return crate::step3::render(state, theme),
-        AppStep::Step4Preview => return crate::step4::render(state, theme),
-        _ => {}
+        AppStep::Step1Mtr => crate::step1::render(state, theme),
+        AppStep::Step2Oudia => crate::step2::render(state, theme),
+        AppStep::Step3RouteMatch => crate::step3::render(state, theme),
+        AppStep::Step4Preview => crate::step4::render(state, theme),
+        AppStep::Step5Save => crate::step5::render(state, theme),
     }
-    let shell = &state.shell;
-    let colors = &theme.colors;
-    let label_style = carbon_text_style(
-        CarbonTypography::LABEL_01.font_size,
-        CarbonTypography::LABEL_01.line_height,
-        400.0,
-    );
-    let mut body = carbon_tile(
-        format!("step-{}-placeholder", step.index()),
-        TileLayer::Layer01,
-        theme,
-    );
-    for (index, (label, value)) in step_summary_rows(step, shell).into_iter().enumerate() {
-        body = body.child(info_row(
-            format!("step-{}-summary-{index}", step.index()),
-            label,
-            value,
-            theme,
-        ));
-    }
-    body.child(
-        text(format!(
-            "{} の実操作 UI は Phase 3 以降で追加します。",
-            step.label()
-        ))
-        .key(format!("step-{}-placeholder-note", step.index()))
-        .w_full()
-        .min_w(0.0)
-        .wrap()
-        .font(label_style)
-        .color(colors.text_secondary),
-    )
 }
 
 fn step_section(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
@@ -631,7 +523,8 @@ mod tests {
 
     use futures::channel::oneshot;
     use mtr_oudia_application::{
-        BusinessError, CandidateId, EndpointDto, MtrEndpoint, SaveReceipt, SettingsRepository,
+        BusinessError, CandidateId, EndpointDto, MtrEndpoint, PreviewDto, PreviewId, SaveReceipt,
+        SettingsRepository,
     };
     use mtr_oudia_domain::OperationPolicy;
     use mtr_oudia_infrastructure::JsonSettingsRepository;
@@ -969,6 +862,17 @@ mod tests {
             state.shell.selected_candidate_id = Some(CandidateId("cand-1".to_string()));
             state.shell.operation_policy = OperationPolicy::RemoveTargetTrain;
             state.shell.generate_outbound = true;
+            state.shell.preview = Some(PreviewDto {
+                precision_mode: false,
+                outbound: None,
+                id: PreviewId("preview-0".to_string()),
+                fixed_base_time: "10:00:00".to_string(),
+                stops: Vec::new(),
+                warnings: Vec::new(),
+                crosses_midnight: false,
+                operation_present: true,
+                policy_choices: Vec::new(),
+            });
             state.shell.save_receipt = Some(SaveReceipt {
                 output_path: "/tmp/out.oud2".to_string(),
                 bytes: 4096,
@@ -1004,12 +908,17 @@ mod tests {
                 .as_deref(),
             Some("出区: ON")
         );
-        let receipt = find_element(&rt, "step-4-summary-0-value");
-        assert!(
-            receipt
+        assert_eq!(
+            find_element(&rt, "step5-receipt-output-value")
                 .text
-                .as_deref()
-                .is_some_and(|text| text.contains("/tmp/out.oud2") && text.contains("4096"))
+                .as_deref(),
+            Some("/tmp/out.oud2")
+        );
+        assert_eq!(
+            find_element(&rt, "step5-receipt-bytes-text")
+                .text
+                .as_deref(),
+            Some("4096 bytes")
         );
 
         assert_eq!(
