@@ -5,6 +5,7 @@ members = [
     "crates/mtr-oudia-application",
     "crates/mtr-oudia-infrastructure",
     "crates/mtr-oudia-gpui",
+    "crates/mtr-oudia-rune",
 ]
 
 [workspace.package]
