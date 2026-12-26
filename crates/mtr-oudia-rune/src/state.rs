@@ -836,6 +836,11 @@ pub struct MtrShellState {
     pub snapshot_generation: u64,
     pub inspection_generation: u64,
     pub settings_generation: u64,
+    pub candidates_generation: u64,
+    pub outbound_status_generation: u64,
+    pub outbound_measure_generation: u64,
+    pub outbound_manual_generation: u64,
+    pub preview_generation: u64,
 }
 
 impl MtrShellState {
@@ -878,6 +883,11 @@ impl MtrShellState {
             snapshot_generation: 0,
             inspection_generation: 0,
             settings_generation: 0,
+            candidates_generation: 0,
+            outbound_status_generation: 0,
+            outbound_measure_generation: 0,
+            outbound_manual_generation: 0,
+            preview_generation: 0,
         }
     }
 
@@ -925,6 +935,71 @@ impl MtrShellState {
         self.settings_generation == generation
     }
 
+    pub fn next_candidates_request(&mut self) -> u64 {
+        self.candidates_generation = self.candidates_generation.wrapping_add(1);
+        self.candidates_generation
+    }
+
+    pub fn is_current_candidates_request(&self, generation: u64) -> bool {
+        self.candidates_generation == generation
+    }
+
+    pub fn invalidate_candidates_request(&mut self) {
+        self.candidates_generation = self.candidates_generation.wrapping_add(1);
+    }
+
+    pub fn next_outbound_status_request(&mut self) -> u64 {
+        self.outbound_status_generation = self.outbound_status_generation.wrapping_add(1);
+        self.outbound_status_generation
+    }
+
+    pub fn is_current_outbound_status_request(&self, generation: u64) -> bool {
+        self.outbound_status_generation == generation
+    }
+
+    pub fn invalidate_outbound_status_request(&mut self) {
+        self.outbound_status_generation = self.outbound_status_generation.wrapping_add(1);
+    }
+
+    pub fn next_outbound_measure_request(&mut self) -> u64 {
+        self.outbound_measure_generation = self.outbound_measure_generation.wrapping_add(1);
+        self.outbound_measure_generation
+    }
+
+    pub fn is_current_outbound_measure_request(&self, generation: u64) -> bool {
+        self.outbound_measure_generation == generation
+    }
+
+    pub fn invalidate_outbound_measure_request(&mut self) {
+        self.outbound_measure_generation = self.outbound_measure_generation.wrapping_add(1);
+    }
+
+    pub fn next_outbound_manual_request(&mut self) -> u64 {
+        self.outbound_manual_generation = self.outbound_manual_generation.wrapping_add(1);
+        self.outbound_manual_generation
+    }
+
+    pub fn is_current_outbound_manual_request(&self, generation: u64) -> bool {
+        self.outbound_manual_generation == generation
+    }
+
+    pub fn invalidate_outbound_manual_request(&mut self) {
+        self.outbound_manual_generation = self.outbound_manual_generation.wrapping_add(1);
+    }
+
+    pub fn next_preview_request(&mut self) -> u64 {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.preview_generation
+    }
+
+    pub fn is_current_preview_request(&self, generation: u64) -> bool {
+        self.preview_generation == generation
+    }
+
+    pub fn invalidate_preview_request(&mut self) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+    }
+
     pub fn sync_theme(&mut self) {
         self.theme =
             CarbonTheme::from_kind(resolve_theme_kind(self.theme_preference, self.os_dark));
@@ -969,6 +1044,8 @@ impl MtrShellState {
         self.manual_station_mappings = None;
         self.preview = None;
         self.save_receipt = None;
+        self.invalidate_candidates_request();
+        self.invalidate_preview_request();
     }
 
     pub fn clear_step3_for_snapshot_change(&mut self) {
@@ -976,6 +1053,9 @@ impl MtrShellState {
         self.outbound_status = None;
         self.generate_outbound = false;
         self.operation_policy = OperationPolicy::Preserve;
+        self.invalidate_outbound_status_request();
+        self.invalidate_outbound_measure_request();
+        self.invalidate_outbound_manual_request();
         self.clear_candidate_selection();
     }
 
@@ -1218,6 +1298,9 @@ impl MtrShellState {
             self.outbound_status = None;
             self.generate_outbound = false;
             self.operation_policy = OperationPolicy::Preserve;
+            self.invalidate_outbound_status_request();
+            self.invalidate_outbound_measure_request();
+            self.invalidate_outbound_manual_request();
             self.clear_candidate_selection();
         }
         true
@@ -1255,6 +1338,7 @@ impl MtrShellState {
                 self.manual_station_mappings = None;
                 self.preview = None;
                 self.save_receipt = None;
+                self.invalidate_preview_request();
             }
             true
         } else {
@@ -1332,6 +1416,7 @@ impl MtrShellState {
         self.manual_station_mappings = Some(mappings);
         self.preview = None;
         self.save_receipt = None;
+        self.invalidate_preview_request();
         true
     }
 
@@ -1342,6 +1427,7 @@ impl MtrShellState {
         if self.manual_station_mappings.take().is_some() {
             self.preview = None;
             self.save_receipt = None;
+            self.invalidate_preview_request();
             true
         } else {
             false
@@ -1358,6 +1444,19 @@ impl MtrShellState {
         if succeeded {
             self.searched_train_number = train_number;
         }
+    }
+
+    pub fn apply_candidates_result_with_train_number_if_current(
+        &mut self,
+        generation: u64,
+        train_number: Option<String>,
+        result: Result<Vec<RouteCandidateDto>, BusinessError>,
+    ) -> bool {
+        if !self.is_current_candidates_request(generation) {
+            return false;
+        }
+        self.apply_candidates_result_with_train_number(train_number, result);
+        true
     }
 
     pub fn apply_candidates_result(
@@ -1377,6 +1476,7 @@ impl MtrShellState {
                 self.manual_station_mappings = None;
                 self.preview = None;
                 self.save_receipt = None;
+                self.invalidate_preview_request();
                 self.status = AppStatus::CandidatesFound {
                     count,
                     auto_selected,
@@ -1397,6 +1497,7 @@ impl MtrShellState {
             self.operation_policy = policy;
             self.preview = None;
             self.save_receipt = None;
+            self.invalidate_preview_request();
             true
         } else {
             false
@@ -1411,6 +1512,7 @@ impl MtrShellState {
             self.generate_outbound = enabled;
             self.preview = None;
             self.save_receipt = None;
+            self.invalidate_preview_request();
             true
         } else {
             false
@@ -1440,6 +1542,7 @@ impl MtrShellState {
                 if changed {
                     self.preview = None;
                     self.save_receipt = None;
+                    self.invalidate_preview_request();
                 }
                 self.outbound_status = Some(dto);
             }
@@ -1449,6 +1552,19 @@ impl MtrShellState {
             }
             Err(_) => {}
         }
+    }
+
+    pub fn apply_outbound_status_loaded_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<OutboundStatusDto, BusinessError>,
+        notify_error: bool,
+    ) -> bool {
+        if !self.is_current_outbound_status_request(generation) {
+            return false;
+        }
+        self.apply_outbound_status_loaded(result, notify_error);
+        true
     }
 
     pub fn apply_outbound_result(
@@ -1466,6 +1582,7 @@ impl MtrShellState {
                 self.outbound_status = Some(dto);
                 self.preview = None;
                 self.save_receipt = None;
+                self.invalidate_preview_request();
                 self.status = AppStatus::OutboundMeasured {
                     duration_label,
                     is_manual,
@@ -1477,6 +1594,30 @@ impl MtrShellState {
                 self.status = AppStatus::OutboundError { title, detail };
             }
         }
+    }
+
+    pub fn apply_outbound_measure_result_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<OutboundStatusDto, BusinessError>,
+    ) -> bool {
+        if !self.is_current_outbound_measure_request(generation) {
+            return false;
+        }
+        self.apply_outbound_result(result, false);
+        true
+    }
+
+    pub fn apply_manual_outbound_saved_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<OutboundStatusDto, BusinessError>,
+    ) -> bool {
+        if !self.is_current_outbound_manual_request(generation) {
+            return false;
+        }
+        self.apply_outbound_result(result, true);
+        true
     }
 
     pub fn apply_preview_result(&mut self, result: Result<PreviewDto, BusinessError>) {
@@ -1496,6 +1637,18 @@ impl MtrShellState {
                 self.status = AppStatus::PreviewError { title, detail };
             }
         }
+    }
+
+    pub fn apply_preview_result_if_current(
+        &mut self,
+        generation: u64,
+        result: Result<PreviewDto, BusinessError>,
+    ) -> bool {
+        if !self.is_current_preview_request(generation) {
+            return false;
+        }
+        self.apply_preview_result(result);
+        true
     }
 
     pub fn apply_save_result(&mut self, result: Result<SaveReceipt, BusinessError>) {
@@ -3386,6 +3539,18 @@ mod tests {
         assert!(parse_manual_outbound_seconds("NaN").is_err());
         assert!(parse_manual_outbound_seconds("abc").is_err());
 
+        assert_eq!(normalize_utc_offset_input(""), "+09:00");
+        assert_eq!(normalize_utc_offset_input("  "), "+09:00");
+        assert_eq!(normalize_utc_offset_input(" +00:00 "), "+00:00");
+        assert_eq!(
+            outbound_source_label(OutboundRuntimeSource::Measured),
+            "API 計測"
+        );
+        assert_eq!(
+            outbound_source_label(OutboundRuntimeSource::Manual),
+            "手動入力"
+        );
+
         let mut state = MtrShellState::new(Ok(()));
         state.apply_candidates_result_with_train_number(
             Some("001M".to_string()),
@@ -3533,5 +3698,170 @@ mod tests {
         assert!(state.snapshot.is_none());
         assert_eq!(state.dimension, 0);
         assert!(state.snapshot_generation > generation);
+    }
+
+    #[test]
+    fn step3_and_step4_generation_guards_drop_stale_results() {
+        let mut state = MtrShellState::new(Ok(()));
+
+        // 候補検索: 最新世代のみ採用し、古い結果は課金状態も含めて無視する。
+        let stale_candidates = state.next_candidates_request();
+        let current_candidates = state.next_candidates_request();
+        assert!(!state.apply_candidates_result_with_train_number_if_current(
+            stale_candidates,
+            Some("OLD".to_string()),
+            Ok(vec![dummy_candidate(
+                "stale",
+                0,
+                0,
+                "PrimaryExact",
+                true,
+                1,
+            )]),
+        ));
+        assert!(state.route_candidates.is_empty());
+        assert!(state.searched_train_number.is_none());
+        assert!(state.apply_candidates_result_with_train_number_if_current(
+            current_candidates,
+            Some("001M".to_string()),
+            Ok(vec![dummy_candidate(
+                "current",
+                0,
+                1,
+                "PrimaryExact",
+                true,
+                2,
+            )]),
+        ));
+        assert_eq!(state.route_candidates.len(), 1);
+        assert_eq!(
+            state.selected_candidate_id,
+            Some(CandidateId("current".to_string()))
+        );
+        assert_eq!(state.searched_train_number.as_deref(), Some("001M"));
+
+        // 往路ステータス取得: 古い状態は適用しない。
+        let stale_status = state.next_outbound_status_request();
+        let current_status = state.next_outbound_status_request();
+        assert!(!state.apply_outbound_status_loaded_if_current(
+            stale_status,
+            Ok(dummy_outbound_status(
+                false,
+                OutboundRuntimeSource::Measured
+            )),
+            true,
+        ));
+        assert!(state.outbound_status.is_none());
+        assert!(state.apply_outbound_status_loaded_if_current(
+            current_status,
+            Ok(dummy_outbound_status(true, OutboundRuntimeSource::Measured)),
+            true,
+        ));
+        assert!(state.outbound_status.as_ref().is_some_and(|s| s.valid));
+
+        // 往路自動計測: 古い結果やエラーは状態を書き換えない。
+        let stale_measure = state.next_outbound_measure_request();
+        let current_measure = state.next_outbound_measure_request();
+        assert!(!state.apply_outbound_measure_result_if_current(
+            stale_measure,
+            Err(BusinessError {
+                kind: BusinessErrorKind::Connection,
+                message: "古い計測エラー".to_string(),
+                detail: None,
+            }),
+        ));
+        assert!(state.outbound_status.as_ref().is_some_and(|s| s.valid));
+        assert_eq!(
+            state.status,
+            AppStatus::CandidatesFound {
+                count: 1,
+                auto_selected: true,
+            }
+        );
+        assert!(state.apply_outbound_measure_result_if_current(
+            current_measure,
+            Ok(dummy_outbound_status(true, OutboundRuntimeSource::Measured)),
+        ));
+        assert_eq!(
+            status_notification(&state.status).1,
+            "出庫時分を計測しました"
+        );
+
+        // 手動保存: 古い結果は無視し、最新結果のみ通知と状態へ反映する。
+        let stale_manual = state.next_outbound_manual_request();
+        let current_manual = state.next_outbound_manual_request();
+        assert!(!state.apply_manual_outbound_saved_if_current(
+            stale_manual,
+            Err(BusinessError {
+                kind: BusinessErrorKind::Validation,
+                message: "古い手動保存エラー".to_string(),
+                detail: None,
+            }),
+        ));
+        assert!(!matches!(state.status, AppStatus::OutboundError { .. }));
+        assert!(state.apply_manual_outbound_saved_if_current(
+            current_manual,
+            Ok(dummy_outbound_status(true, OutboundRuntimeSource::Manual)),
+        ));
+        assert_eq!(
+            status_notification(&state.status).1,
+            "出庫時分を手動保存しました"
+        );
+
+        // プレビュー生成: 古い結果は採用しない。
+        let stale_preview = state.next_preview_request();
+        let current_preview = state.next_preview_request();
+        assert!(!state.apply_preview_result_if_current(
+            stale_preview,
+            Ok(dummy_preview("preview-stale", 1, false, false, Vec::new())),
+        ));
+        assert!(state.preview.is_none());
+        assert!(state.apply_preview_result_if_current(
+            current_preview,
+            Ok(dummy_preview(
+                "preview-current",
+                2,
+                false,
+                false,
+                Vec::new()
+            )),
+        ));
+        assert_eq!(
+            state.preview.as_ref().map(|preview| preview.id.0.as_str()),
+            Some("preview-current")
+        );
+    }
+
+    #[test]
+    fn route_and_selection_changes_invalidate_in_flight_generations() {
+        let mut state = MtrShellState::new(Ok(()));
+        state.selected_route_id = Some("route-0".to_string());
+        let candidates = state.next_candidates_request();
+        let preview = state.next_preview_request();
+        let status = state.next_outbound_status_request();
+        let measure = state.next_outbound_measure_request();
+        let manual = state.next_outbound_manual_request();
+
+        assert!(state.select_route("route-1".to_string()));
+        assert!(!state.is_current_candidates_request(candidates));
+        assert!(!state.is_current_preview_request(preview));
+        assert!(!state.is_current_outbound_status_request(status));
+        assert!(!state.is_current_outbound_measure_request(measure));
+        assert!(!state.is_current_outbound_manual_request(manual));
+
+        let preview_after_candidate = state.next_preview_request();
+        state.apply_candidates_result(Ok(vec![dummy_candidate(
+            "cand-1",
+            0,
+            0,
+            "PrimaryExact",
+            true,
+            2,
+        )]));
+        assert!(!state.is_current_preview_request(preview_after_candidate));
+
+        let preview_after_policy = state.next_preview_request();
+        assert!(state.set_operation_policy(OperationPolicy::RemoveTargetTrain));
+        assert!(!state.is_current_preview_request(preview_after_policy));
     }
 }

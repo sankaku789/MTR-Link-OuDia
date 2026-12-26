@@ -27,6 +27,11 @@ pub struct AppState {
     pub session_id: Option<SessionId>,
     pub updates: AsyncTaskQueue,
     pub endpoint_input: TextEdit,
+    pub train_number_input: TextEdit,
+    pub step4_train_number_input: TextEdit,
+    pub depot_clock_input: TextEdit,
+    pub utc_offset_input: TextEdit,
+    pub manual_outbound_seconds_input: TextEdit,
     pub synced_endpoint: Option<String>,
     pub last_endpoint_input: String,
     last_env_dark: Cell<bool>,
@@ -48,6 +53,11 @@ impl AppState {
             last_env_dark: Cell::new(shell.os_dark),
             pending_env_dark: Cell::new(None),
             endpoint_input: TextEdit::new(endpoint_text),
+            train_number_input: TextEdit::new(String::new()),
+            step4_train_number_input: TextEdit::new(String::new()),
+            depot_clock_input: TextEdit::new(String::new()),
+            utc_offset_input: TextEdit::new(String::new()),
+            manual_outbound_seconds_input: TextEdit::new(String::new()),
             shell,
             backend: None,
             session_id: None,
@@ -436,6 +446,8 @@ fn step_body(state: &AppState, step: AppStep, theme: &CarbonTheme) -> El {
     match step {
         AppStep::Step1Mtr => return crate::step1::render(state, theme),
         AppStep::Step2Oudia => return crate::step2::render(state, theme),
+        AppStep::Step3RouteMatch => return crate::step3::render(state, theme),
+        AppStep::Step4Preview => return crate::step4::render(state, theme),
         _ => {}
     }
     let shell = &state.shell;
@@ -619,7 +631,7 @@ mod tests {
 
     use futures::channel::oneshot;
     use mtr_oudia_application::{
-        BusinessError, EndpointDto, MtrEndpoint, SaveReceipt, SettingsRepository,
+        BusinessError, CandidateId, EndpointDto, MtrEndpoint, SaveReceipt, SettingsRepository,
     };
     use mtr_oudia_domain::OperationPolicy;
     use mtr_oudia_infrastructure::JsonSettingsRepository;
@@ -954,6 +966,7 @@ mod tests {
             state.shell.selected_endpoint = Some("http://127.0.0.1:49182/".to_string());
             state.shell.oudia_path = Some(PathBuf::from("/tmp/sample.oud2"));
             state.shell.selected_route_id = Some("route-1".to_string());
+            state.shell.selected_candidate_id = Some(CandidateId("cand-1".to_string()));
             state.shell.operation_policy = OperationPolicy::RemoveTargetTrain;
             state.shell.generate_outbound = true;
             state.shell.save_receipt = Some(SaveReceipt {
@@ -973,15 +986,23 @@ mod tests {
             Some("/tmp/sample.oud2")
         );
         assert_eq!(
-            find_element(&rt, "step-2-summary-0-value").text.as_deref(),
-            Some("route-1")
+            find_element(&rt, "step3-missing-prereq-title")
+                .text
+                .as_deref(),
+            Some("Step 1・Step 2 が未完了です")
         );
-        let policy = find_element(&rt, "step-3-summary-1-value");
+        let policy = find_element(&rt, "step4-policy-tag-text");
         assert!(
             policy
                 .text
                 .as_deref()
-                .is_some_and(|text| text.contains("RemoveTargetTrain") && text.contains("ON"))
+                .is_some_and(|text| text.contains("RemoveTargetTrain"))
+        );
+        assert_eq!(
+            find_element(&rt, "step4-outbound-badge-text")
+                .text
+                .as_deref(),
+            Some("出区: ON")
         );
         let receipt = find_element(&rt, "step-4-summary-0-value");
         assert!(

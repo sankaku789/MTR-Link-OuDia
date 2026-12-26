@@ -8,6 +8,8 @@ pub mod components;
 pub mod state;
 pub mod step1;
 pub mod step2;
+pub mod step3;
+pub mod step4;
 
 pub use app::{AppState, app_spec, poll, setup, view};
 pub use carbon::{
