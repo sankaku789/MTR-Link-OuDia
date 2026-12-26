@@ -1,80 +1,27 @@
 //! Rune PoC shell for `mtr-link-oudia` (Phase 0).
 
+pub mod backend;
 pub mod carbon;
+pub mod state;
 
 use std::path::PathBuf;
 
 use rune::tok::type_;
 use rune::{AppSpec, Cursor, Cx, El, FileDialogOptions, TextEdit, Tx, col, row, text, text_input};
 
-pub use carbon::{CarbonColors, CarbonSpacing, CarbonTheme, CarbonThemeKind};
+pub use carbon::{
+    ButtonKind, ButtonStyle, CarbonColors, CarbonSpacing, CarbonTheme, CarbonThemeKind,
+    CarbonTypography, NotificationKind, NotificationStyle, TagKind, TagStyle, TileLayer,
+    resolve_button_style, resolve_notification_style, resolve_tag_style, resolve_tile_bg,
+};
+pub use state::AppStep;
 
 pub const MIN_WINDOW_SIZE: (f32, f32) = (800.0, 560.0);
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (960.0, 640.0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Step {
-    #[default]
-    MtrConnection,
-    OudiaSelection,
-    RouteMatching,
-    Preview,
-    Save,
-}
-
-impl Step {
-    pub const ALL: [Step; 5] = [
-        Step::MtrConnection,
-        Step::OudiaSelection,
-        Step::RouteMatching,
-        Step::Preview,
-        Step::Save,
-    ];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Step::MtrConnection => 0,
-            Step::OudiaSelection => 1,
-            Step::RouteMatching => 2,
-            Step::Preview => 3,
-            Step::Save => 4,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Step::MtrConnection => "MTR 接続",
-            Step::OudiaSelection => "OuDia 選択",
-            Step::RouteMatching => "路線・経路照合",
-            Step::Preview => "プレビュー",
-            Step::Save => "保存",
-        }
-    }
-
-    pub const fn key(self) -> &'static str {
-        match self {
-            Step::MtrConnection => "step-mtr",
-            Step::OudiaSelection => "step-oudia",
-            Step::RouteMatching => "step-route",
-            Step::Preview => "step-preview",
-            Step::Save => "step-save",
-        }
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            Step::MtrConnection => "MTR API の接続先を入力し、接続を確認します。",
-            Step::OudiaSelection => "変換対象の OuDia ファイルを選択します。",
-            Step::RouteMatching => "MTR 路線と OuDia の経路を照合します。",
-            Step::Preview => "生成される時刻表のプレビューを確認します。",
-            Step::Save => "変換結果を安全に保存します。",
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct AppState {
-    pub step: Step,
+    pub step: AppStep,
     pub theme: CarbonTheme,
     pub endpoint: TextEdit,
     pub last_action: Option<String>,
@@ -83,7 +30,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn select_step(&mut self, step: Step) {
+    pub fn select_step(&mut self, step: AppStep) {
         self.step = step;
     }
 
@@ -135,7 +82,7 @@ fn button_base(key: &'static str, label: &str, primary: bool, colors: &CarbonCol
         .child(text(label).font(type_::BODY).color(ink))
 }
 
-fn step_button(step: Step, active: bool, colors: &CarbonColors) -> El {
+fn step_button(step: AppStep, active: bool, colors: &CarbonColors) -> El {
     let fill = if active {
         colors.button_primary
     } else {
@@ -191,7 +138,7 @@ fn sidebar(state: &AppState, colors: &CarbonColors) -> El {
                 .font(type_::LABEL)
                 .color(colors.text_secondary),
         );
-    for step in Step::ALL {
+    for step in AppStep::ALL {
         panel = panel.child(step_button(step, state.step == step, colors));
     }
     panel
@@ -300,7 +247,7 @@ fn oudia_content(state: &AppState, colors: &CarbonColors) -> El {
     body
 }
 
-fn placeholder_content(step: Step, colors: &CarbonColors) -> El {
+fn placeholder_content(step: AppStep, colors: &CarbonColors) -> El {
     col()
         .key("placeholder-content")
         .gap(CarbonSpacing::SP_03)
@@ -331,9 +278,9 @@ pub fn view(state: &AppState, _cx: &mut Cx<AppState>) -> El {
         .on_press(|state: &mut AppState| state.toggle_theme());
 
     let body = match state.step {
-        Step::MtrConnection => mtr_content(state, &colors),
-        Step::OudiaSelection => oudia_content(state, &colors),
-        Step::RouteMatching | Step::Preview | Step::Save => {
+        AppStep::Step1Mtr => mtr_content(state, &colors),
+        AppStep::Step2Oudia => oudia_content(state, &colors),
+        AppStep::Step3RouteMatch | AppStep::Step4Preview | AppStep::Step5Save => {
             placeholder_content(state.step, &colors)
         }
     };
@@ -413,11 +360,11 @@ mod tests {
     #[test]
     fn state_transitions_select_step_and_toggle_theme() {
         let mut state = AppState::default();
-        assert_eq!(state.step, Step::MtrConnection);
+        assert_eq!(state.step, AppStep::Step1Mtr);
         assert_eq!(state.theme.kind, CarbonThemeKind::Gray100);
 
-        state.select_step(Step::Preview);
-        assert_eq!(state.step, Step::Preview);
+        state.select_step(AppStep::Step4Preview);
+        assert_eq!(state.step, AppStep::Step4Preview);
 
         state.toggle_theme();
         assert_eq!(state.theme.kind, CarbonThemeKind::Gray10);
@@ -427,7 +374,7 @@ mod tests {
 
     #[test]
     fn five_steps_expose_japanese_labels_and_unique_keys() {
-        let labels: Vec<&str> = Step::ALL.iter().map(|step| step.label()).collect();
+        let labels: Vec<&str> = AppStep::ALL.iter().map(|step| step.label()).collect();
         assert_eq!(
             labels,
             [
@@ -438,11 +385,11 @@ mod tests {
                 "保存"
             ]
         );
-        let mut keys: Vec<&str> = Step::ALL.iter().map(|step| step.key()).collect();
+        let mut keys: Vec<&str> = AppStep::ALL.iter().map(|step| step.key()).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), Step::ALL.len());
-        for (index, step) in Step::ALL.iter().enumerate() {
+        assert_eq!(keys.len(), AppStep::ALL.len());
+        for (index, step) in AppStep::ALL.iter().enumerate() {
             assert_eq!(step.index(), index);
         }
     }
@@ -468,7 +415,7 @@ mod tests {
         assert_eq!(node.label(), Some("MTR 接続"));
 
         click(&mut rt, "step-preview");
-        assert_eq!(rt.state.step, Step::Preview);
+        assert_eq!(rt.state.step, AppStep::Step4Preview);
 
         let tree = rt.accessibility_tree();
         let (_, title) = tree
