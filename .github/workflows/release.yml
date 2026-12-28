@@ -24,7 +24,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release -p mtr-oudia-gpui
+        run: cargo build --release -p mtr-oudia-rune
 
       - name: Publish draft GitHub Release
         shell: bash

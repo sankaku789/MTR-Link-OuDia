@@ -1,10 +1,11 @@
 fn main() {
-    println!("cargo:rerun-if-changed=assets/icon.ico");
+    let icon = "assets/icon.ico";
+    println!("cargo:rerun-if-changed={icon}");
 
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/icon.ico");
+        res.set_icon(icon);
         if let Err(err) = res.compile() {
             panic!("failed to embed Windows icon resource: {err}");
         }

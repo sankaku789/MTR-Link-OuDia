@@ -100,6 +100,7 @@ impl MtrApiClient for Client {
                 arrival: 77_000,
                 departure: 107_000,
             }],
+            route_ambiguous: false,
         })
     }
     async fn fetch_arrivals(

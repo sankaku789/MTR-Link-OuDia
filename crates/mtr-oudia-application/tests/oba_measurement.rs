@@ -35,6 +35,7 @@ fn measure(arrivals: Vec<ObaArrivalDto>) -> Result<i64, mtr_oudia_application::B
         &ObaArrivalsDto {
             current_time_millis: 1791118980000,
             arrivals,
+            route_ambiguous: false,
         },
     )
     .map(|s| s.runtime.millis())
@@ -95,6 +96,7 @@ fn supports_trial_crossing_midnight() {
         &ObaArrivalsDto {
             current_time_millis: 86_350_000,
             arrivals: vec![a],
+            route_ambiguous: false,
         },
     )
     .unwrap();
@@ -115,6 +117,7 @@ fn past_departure_clock_selects_next_day_and_excludes_today() {
         &ObaArrivalsDto {
             current_time_millis: 1791120803982,
             arrivals: vec![arrival(), tomorrow],
+            route_ambiguous: false,
         },
     )
     .unwrap();
@@ -137,8 +140,27 @@ fn october_six_evening_finds_october_seven_ten_oclock_trial() {
         &ObaArrivalsDto {
             current_time_millis: 1791292774083,
             arrivals: vec![a],
+            route_ambiguous: false,
         },
     )
     .unwrap();
     assert_eq!(result.runtime.millis(), 30_169);
+}
+
+#[test]
+fn standalone_oba_measurement_rejects_ambiguous_route() {
+    let error = measure_oba_arrivals(
+        0,
+        &route(),
+        arrival().platform_id,
+        "22:03:00",
+        "+09:00",
+        &ObaArrivalsDto {
+            current_time_millis: 1791118980000,
+            arrivals: vec![arrival()],
+            route_ambiguous: true,
+        },
+    )
+    .unwrap_err();
+    assert!(error.message.contains("一意に識別できません"));
 }

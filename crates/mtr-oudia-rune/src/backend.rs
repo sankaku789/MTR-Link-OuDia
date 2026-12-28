@@ -4,7 +4,12 @@
 //! tokio スレッドで `ConversionService` を保持・実行し、結果を `oneshot::Receiver` で返す。
 
 use std::{
-    ffi::OsString, future::Future, path::PathBuf, sync::Arc, thread::JoinHandle, time::Duration,
+    ffi::OsString,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use futures::{
@@ -16,7 +21,8 @@ use futures::{
 use mtr_oudia_application::{
     BusinessError, CandidateId, ConversionService, ConversionSessionStore, EndpointDto,
     InspectionDto, ManualMappingInput, MtrEndpoint, OutboundStatusDto, PreviewDto, PreviewId,
-    RouteCandidateDto, RouteDto, RouteStationDto, SaveReceipt, SessionId, SnapshotDto,
+    RouteCandidateDto, RouteDto, RouteStationDto, SaveReceipt, SessionId, SettingsRepository,
+    SnapshotDto,
 };
 use mtr_oudia_domain::OperationPolicy;
 use mtr_oudia_infrastructure::{
@@ -32,6 +38,76 @@ type Service<'a> = ConversionService<
     JsonSettingsRepository,
     SafeOudiaWriter,
 >;
+
+const RUNE_UI_STATE_FILE: &str = "rune-ui-state.json";
+
+/// 常駐バックエンドワーカースレッドの名前。
+pub const BACKEND_WORKER_THREAD_NAME: &str = "rune-backend-tokio";
+
+/// 起動時に Rune フロントエンドへ読み込む保存済み設定。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartupSettings {
+    pub last_endpoint: Option<String>,
+    pub last_oudia_path: Option<PathBuf>,
+    pub diagnostics: Vec<String>,
+}
+
+fn io_business_error(error: std::io::Error) -> BusinessError {
+    BusinessError {
+        kind: if error.kind() == std::io::ErrorKind::PermissionDenied {
+            mtr_oudia_application::BusinessErrorKind::Permission
+        } else {
+            mtr_oudia_application::BusinessErrorKind::Io
+        },
+        message: "ファイル操作に失敗しました".into(),
+        detail: Some(error.to_string()),
+    }
+}
+
+/// Rune フロントエンド固有の UI 状態ファイルパス（既存 settings.json と同じディレクトリ）。
+pub fn rune_ui_state_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name(RUNE_UI_STATE_FILE)
+}
+
+fn load_last_oudia_path(settings_path: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(rune_ui_state_path(settings_path)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let raw = value.get("last_oudia_path")?.as_str()?;
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+fn save_last_oudia_path_file(settings_path: &Path, oudia_path: &Path) -> Result<(), BusinessError> {
+    let path = rune_ui_state_path(settings_path);
+    let mut value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let text = oudia_path.to_string_lossy();
+    if value
+        .get("last_oudia_path")
+        .and_then(serde_json::Value::as_str)
+        == Some(text.as_ref())
+    {
+        return Ok(());
+    }
+    value["last_oudia_path"] = serde_json::Value::String(text.into_owned());
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|_| BusinessError {
+        kind: mtr_oudia_application::BusinessErrorKind::Internal,
+        message: "UI 状態を保存できません".into(),
+        detail: None,
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io_business_error)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, bytes).map_err(io_business_error)?;
+    std::fs::rename(temporary, &path).map_err(io_business_error)
+}
 
 /// 環境変数の値から設定ファイル (`MtrOudiaConverter/settings.json`) のパスを解決する。
 ///
@@ -145,6 +221,15 @@ pub fn snapshot_routes_changed(old: &SnapshotDto, new: &SnapshotDto) -> bool {
 }
 
 enum BackendCommand {
+    LoadStartupSettings {
+        settings_path: PathBuf,
+        reply: oneshot::Sender<Result<StartupSettings, BusinessError>>,
+    },
+    SaveLastOudiaPath {
+        settings_path: PathBuf,
+        path: PathBuf,
+        reply: oneshot::Sender<Result<(), BusinessError>>,
+    },
     DetectMtrEndpoint {
         session_id: SessionId,
         reply: oneshot::Sender<Result<Vec<EndpointDto>, BusinessError>>,
@@ -214,6 +299,7 @@ struct BackendInner {
     store: ConversionSessionStore,
     tx: Option<mpsc::UnboundedSender<BackendCommand>>,
     worker: Option<JoinHandle<()>>,
+    settings_path: PathBuf,
 }
 
 impl Drop for BackendInner {
@@ -236,6 +322,10 @@ pub struct AppBackend {
 impl AppBackend {
     /// 本体 (`src-tauri`) と同じ adapter 構成で `ConversionService` と常駐 tokio スレッドを起動する。
     pub fn new() -> Result<Self, String> {
+        Self::new_with_settings_path(settings_path())
+    }
+
+    pub(crate) fn new_with_settings_path(settings_path: PathBuf) -> Result<Self, String> {
         let client = ReqwestMtrApiClient::new().map_err(|error| error.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -246,7 +336,7 @@ impl AppBackend {
         let minecraft_log =
             FileMinecraftLogProvider::new(minecraft_log_paths()).with_running_minecraft();
         let repository = FileOudiaRepository;
-        let settings = JsonSettingsRepository::new(settings_path());
+        let settings = JsonSettingsRepository::new(settings_path.clone());
         let saver = SafeOudiaWriter::new();
 
         let store = ConversionSessionStore::new(16);
@@ -254,7 +344,7 @@ impl AppBackend {
         let (tx, rx) = mpsc::unbounded();
 
         let worker = std::thread::Builder::new()
-            .name("gpui-backend-tokio".into())
+            .name(BACKEND_WORKER_THREAD_NAME.into())
             .spawn(move || {
                 let service = ConversionService::new(
                     worker_store.clone(),
@@ -274,7 +364,32 @@ impl AppBackend {
                 store,
                 tx: Some(tx),
                 worker: Some(worker),
+                settings_path,
             }),
+        })
+    }
+
+    /// 保存済み設定（接続先と Rune UI の前回 OuDia パス）を非同期に読み込む。
+    pub fn load_startup_settings(
+        &self,
+    ) -> oneshot::Receiver<Result<StartupSettings, BusinessError>> {
+        let settings_path = self.inner.settings_path.clone();
+        self.dispatch(move |reply| BackendCommand::LoadStartupSettings {
+            settings_path,
+            reply,
+        })
+    }
+
+    /// 次回起動時のために、最後に選択した OuDia ファイルパスを保存する。
+    pub fn save_last_oudia_path(
+        &self,
+        path: PathBuf,
+    ) -> oneshot::Receiver<Result<(), BusinessError>> {
+        let settings_path = self.inner.settings_path.clone();
+        self.dispatch(move |reply| BackendCommand::SaveLastOudiaPath {
+            settings_path,
+            path,
+            reply,
         })
     }
 
@@ -289,6 +404,14 @@ impl AppBackend {
         session_id: SessionId,
     ) -> oneshot::Receiver<Result<Vec<EndpointDto>, BusinessError>> {
         self.dispatch(|reply| BackendCommand::DetectMtrEndpoint { session_id, reply })
+    }
+
+    /// MTR エンドポイントを自動検出する。
+    pub fn discover_endpoints(
+        &self,
+        session_id: SessionId,
+    ) -> oneshot::Receiver<Result<Vec<EndpointDto>, BusinessError>> {
+        self.detect_mtr_endpoint(session_id)
     }
 
     /// 指定エンドポイント・ディメンションの MTR スナップショットを取得する。
@@ -306,6 +429,16 @@ impl AppBackend {
         })
     }
 
+    /// 指定エンドポイント・ディメンションの MTR スナップショットを取得する。
+    pub fn fetch_snapshot(
+        &self,
+        session_id: SessionId,
+        endpoint: MtrEndpoint,
+        dimension: u32,
+    ) -> oneshot::Receiver<Result<SnapshotDto, BusinessError>> {
+        self.fetch_mtr_snapshot(session_id, endpoint, dimension)
+    }
+
     /// 既存の `previous` と駅・路線データを比較しながら最大 30 秒間ポーリングし、変化時のみセッションを更新する。
     pub fn refresh_mtr_snapshot(
         &self,
@@ -321,6 +454,17 @@ impl AppBackend {
             previous,
             reply,
         })
+    }
+
+    /// キャッシュ更新を待機してからスナップショットを再取得する。
+    pub fn refresh_snapshot_waiting_cache(
+        &self,
+        session_id: SessionId,
+        endpoint: MtrEndpoint,
+        dimension: u32,
+        previous: SnapshotDto,
+    ) -> oneshot::Receiver<Result<RefreshSnapshotOutcome, BusinessError>> {
+        self.refresh_mtr_snapshot(session_id, endpoint, dimension, previous)
     }
 
     /// 指定された OuDia (.oud2) ファイルを読み込み、解析結果を返す。
@@ -465,7 +609,7 @@ impl Drop for ProbeSessionGuard {
 }
 
 /// キャッシュ更新を待つ間は仮セッションでポーリングし、変化を検出したときのみ本セッションへ反映する。
-pub async fn poll_snapshot_until_changed<F, Fut, S, SFut>(
+async fn poll_snapshot_until_changed<F, Fut, S, SFut>(
     previous: &SnapshotDto,
     poll_interval: Duration,
     max_wait: Duration,
@@ -525,6 +669,38 @@ fn run_worker_loop(
             };
 
             match cmd {
+                BackendCommand::LoadStartupSettings {
+                    settings_path,
+                    reply,
+                } => {
+                    in_flight.push(
+                        async move {
+                            let repository = JsonSettingsRepository::new(settings_path.clone());
+                            let result = repository.load().map(|snapshot| StartupSettings {
+                                last_endpoint: snapshot
+                                    .last_endpoint
+                                    .filter(|value| !value.trim().is_empty()),
+                                last_oudia_path: load_last_oudia_path(&settings_path),
+                                diagnostics: snapshot.diagnostics,
+                            });
+                            let _ = reply.send(result);
+                        }
+                        .boxed_local(),
+                    );
+                }
+                BackendCommand::SaveLastOudiaPath {
+                    settings_path,
+                    path,
+                    reply,
+                } => {
+                    in_flight.push(
+                        async move {
+                            let result = save_last_oudia_path_file(&settings_path, &path);
+                            let _ = reply.send(result);
+                        }
+                        .boxed_local(),
+                    );
+                }
                 BackendCommand::DetectMtrEndpoint { session_id, reply } => {
                     in_flight.push(
                         async move {
@@ -717,4 +893,334 @@ fn run_worker_loop(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mtr_oudia_application::BusinessErrorKind;
+
+    #[test]
+    fn backend_worker_thread_uses_rune_thread_name() {
+        assert_eq!(BACKEND_WORKER_THREAD_NAME, "rune-backend-tokio");
+        assert_ne!(BACKEND_WORKER_THREAD_NAME, "gpui-backend-tokio");
+    }
+
+    #[test]
+    fn settings_path_from_env_resolves_priority_order() {
+        let from_appdata = settings_path_from_env(
+            Some(OsString::from("C:\\Users\\test\\AppData\\Roaming")),
+            Some(OsString::from("/xdg/config")),
+            Some(OsString::from("/home/test")),
+        );
+        assert_eq!(
+            from_appdata,
+            PathBuf::from("C:\\Users\\test\\AppData\\Roaming")
+                .join("MtrOudiaConverter")
+                .join("settings.json")
+        );
+
+        let from_xdg = settings_path_from_env(
+            None,
+            Some(OsString::from("/xdg/config")),
+            Some(OsString::from("/home/test")),
+        );
+        assert_eq!(
+            from_xdg,
+            PathBuf::from("/xdg/config")
+                .join("MtrOudiaConverter")
+                .join("settings.json")
+        );
+
+        let from_home = settings_path_from_env(
+            Some(OsString::from("")),
+            Some(OsString::from("")),
+            Some(OsString::from("/home/test")),
+        );
+        assert_eq!(
+            from_home,
+            PathBuf::from("/home/test")
+                .join(".config")
+                .join("MtrOudiaConverter")
+                .join("settings.json")
+        );
+
+        let fallback = settings_path_from_env(None, None, None);
+        assert_eq!(
+            fallback,
+            PathBuf::from(".")
+                .join("MtrOudiaConverter")
+                .join("settings.json")
+        );
+    }
+
+    #[test]
+    fn minecraft_log_paths_from_env_handles_both_single_and_empty() {
+        let both = minecraft_log_paths_from_env(
+            Some(OsString::from("/custom/latest.log")),
+            Some(OsString::from("/appdata")),
+        );
+        assert_eq!(
+            both,
+            vec![
+                PathBuf::from("/custom/latest.log"),
+                PathBuf::from("/appdata")
+                    .join(".minecraft")
+                    .join("logs")
+                    .join("latest.log"),
+            ]
+        );
+
+        let custom_only =
+            minecraft_log_paths_from_env(Some(OsString::from("/custom/latest.log")), None);
+        assert_eq!(custom_only, vec![PathBuf::from("/custom/latest.log")]);
+
+        let appdata_only = minecraft_log_paths_from_env(None, Some(OsString::from("/appdata")));
+        assert_eq!(
+            appdata_only,
+            vec![
+                PathBuf::from("/appdata")
+                    .join(".minecraft")
+                    .join("logs")
+                    .join("latest.log"),
+            ]
+        );
+
+        let empty_filtered =
+            minecraft_log_paths_from_env(Some(OsString::from("")), Some(OsString::from("")));
+        assert!(empty_filtered.is_empty());
+    }
+
+    #[test]
+    fn format_business_error_handles_with_and_without_detail() {
+        let with_detail = BusinessError {
+            kind: BusinessErrorKind::NoEndpoints,
+            message: "待受ポートが見つかりません".into(),
+            detail: Some("Minecraftログが見つかりません".into()),
+        };
+        assert_eq!(
+            format_business_error(&with_detail),
+            (
+                "待受ポートが見つかりません".to_string(),
+                "Minecraftログが見つかりません".to_string(),
+            )
+        );
+
+        let without_detail = BusinessError {
+            kind: BusinessErrorKind::Connection,
+            message: "MTR APIへ接続できません".into(),
+            detail: None,
+        };
+        assert_eq!(
+            format_business_error(&without_detail),
+            ("MTR APIへ接続できません".to_string(), String::new())
+        );
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn test_snapshot(
+        routes: Vec<(&str, &str, Vec<(&str, &str, i64, Option<i64>)>)>,
+        api_current_time_millis: i64,
+    ) -> SnapshotDto {
+        SnapshotDto {
+            routes: routes
+                .into_iter()
+                .map(|(id, name, stations)| {
+                    let station_count = stations.len();
+                    let stations = stations
+                        .into_iter()
+                        .map(
+                            |(station_name, platform_name, dwell_millis, run_millis_to_next)| {
+                                RouteStationDto {
+                                    station_name: station_name.to_string(),
+                                    platform_name: platform_name.to_string(),
+                                    dwell_millis,
+                                    run_millis_to_next,
+                                }
+                            },
+                        )
+                        .collect();
+                    RouteDto {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        stations,
+                        station_count,
+                        total_run_millis: 0,
+                        total_dwell_millis: 0,
+                    }
+                })
+                .collect(),
+            dimensions: Vec::new(),
+            api_current_time_millis,
+        }
+    }
+
+    #[test]
+    fn poll_snapshot_until_changed_commits_only_when_routes_change() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("tokio runtime");
+
+        let previous = test_snapshot(
+            vec![("r1", "山手線", vec![("東京", "1", 10_000, Some(120_000))])],
+            1_000,
+        );
+
+        // 2 回目は同一路線データ（時刻のみ更新）、3 回目で路線名変化 → 更新される。
+        let mut probe_calls = 0usize;
+        let mut commit_calls = 0usize;
+        let updated_outcome = rt
+            .block_on(poll_snapshot_until_changed(
+                &previous,
+                Duration::from_millis(5),
+                Duration::from_millis(200),
+                || {
+                    probe_calls += 1;
+                    let snapshot = if probe_calls < 3 {
+                        test_snapshot(
+                            vec![("r1", "山手線", vec![("東京", "1", 10_000, Some(120_000))])],
+                            1_000 + (probe_calls as i64) * 2_000,
+                        )
+                    } else {
+                        test_snapshot(
+                            vec![(
+                                "r1",
+                                "山手線（外回り）",
+                                vec![("東京", "1", 10_000, Some(120_000))],
+                            )],
+                            9_000,
+                        )
+                    };
+                    async move { Ok(snapshot) }
+                },
+                || {
+                    commit_calls += 1;
+                    let committed = test_snapshot(
+                        vec![(
+                            "r1",
+                            "山手線（外回り）",
+                            vec![("東京", "1", 10_000, Some(120_000))],
+                        )],
+                        9_100,
+                    );
+                    async move { Ok(committed) }
+                },
+                || false,
+            ))
+            .expect("polling should succeed");
+        assert_eq!(probe_calls, 3);
+        assert_eq!(commit_calls, 1);
+        assert!(matches!(
+            updated_outcome,
+            RefreshSnapshotOutcome::Updated(dto) if dto.routes[0].name == "山手線（外回り）"
+        ));
+
+        // 最大待機時間まで変化なしの場合は Unchanged を返し、本セッションはコミットしない。
+        let mut unchanged_probes = 0usize;
+        let mut unchanged_commits = 0usize;
+        let unchanged_outcome = rt
+            .block_on(poll_snapshot_until_changed(
+                &previous,
+                Duration::from_millis(10),
+                Duration::from_millis(35),
+                || {
+                    unchanged_probes += 1;
+                    let snapshot = test_snapshot(
+                        vec![("r1", "山手線", vec![("東京", "1", 10_000, Some(120_000))])],
+                        2_000 + (unchanged_probes as i64) * 1_000,
+                    );
+                    async move { Ok(snapshot) }
+                },
+                || {
+                    unchanged_commits += 1;
+                    async move { unreachable!("commit must not run when unchanged") }
+                },
+                || false,
+            ))
+            .expect("unchanged polling should succeed");
+        assert!(unchanged_probes >= 2);
+        assert_eq!(unchanged_commits, 0);
+        assert!(matches!(
+            unchanged_outcome,
+            RefreshSnapshotOutcome::Unchanged
+        ));
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mtr-oudia-rune-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn startup_settings_loads_endpoint_and_round_trips_rune_ui_state() {
+        let temp = TempDir(unique_temp_dir("startup-settings"));
+        let settings_path = temp.0.join("settings.json");
+        let repository = JsonSettingsRepository::new(&settings_path);
+        repository
+            .save_last_successful_endpoint(&MtrEndpoint::parse("http://127.0.0.1:49182/").unwrap())
+            .unwrap();
+
+        let backend = AppBackend::new_with_settings_path(settings_path.clone()).unwrap();
+        let loaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("load");
+        assert_eq!(
+            loaded.last_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+        assert!(loaded.last_oudia_path.is_none());
+        assert!(loaded.diagnostics.is_empty());
+
+        let oudia_path = temp.0.join("line.oud2");
+        futures::executor::block_on(backend.save_last_oudia_path(oudia_path.clone()))
+            .expect("reply")
+            .expect("save");
+        let reloaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("reload");
+        assert_eq!(reloaded.last_oudia_path, Some(oudia_path));
+        assert_eq!(
+            reloaded.last_endpoint.as_deref(),
+            Some("http://127.0.0.1:49182/")
+        );
+
+        let state_path = rune_ui_state_path(&settings_path);
+        assert_eq!(state_path, temp.0.join("rune-ui-state.json"));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            value.get("last_oudia_path").and_then(|v| v.as_str()),
+            Some(temp.0.join("line.oud2").to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn startup_settings_tolerates_malformed_rune_ui_state() {
+        let temp = TempDir(unique_temp_dir("malformed-ui-state"));
+        let settings_path = temp.0.join("settings.json");
+        std::fs::write(rune_ui_state_path(&settings_path), b"not json").unwrap();
+        let backend = AppBackend::new_with_settings_path(settings_path).unwrap();
+        let loaded = futures::executor::block_on(backend.load_startup_settings())
+            .expect("reply")
+            .expect("load");
+        assert!(loaded.last_endpoint.is_none());
+        assert!(loaded.last_oudia_path.is_none());
+    }
 }
