@@ -35,6 +35,34 @@ pub struct ObaArrivalDto {
 pub struct ObaArrivalsDto {
     pub current_time_millis: i64,
     pub arrivals: Vec<ObaArrivalDto>,
+    pub route_ambiguous: bool,
+}
+
+fn trial_window(
+    current_time_millis: i64,
+    depot_clock: &str,
+    utc_offset: &str,
+) -> Result<(i64, i64), BusinessError> {
+    let clock = parse_clock(depot_clock)?;
+    let offset = parse_utc_offset(utc_offset)?;
+    let local_now = current_time_millis
+        .checked_add(offset)
+        .ok_or_else(|| input_error("API現在時刻が範囲外です"))?;
+    let mut depot = local_now
+        .div_euclid(86_400_000)
+        .checked_mul(86_400_000)
+        .and_then(|day| day.checked_add(clock))
+        .and_then(|local| local.checked_sub(offset))
+        .ok_or_else(|| input_error("車庫発時刻が範囲外です"))?;
+    if depot < current_time_millis {
+        depot = depot
+            .checked_add(86_400_000)
+            .ok_or_else(|| input_error("翌日の車庫発時刻が範囲外です"))?;
+    }
+    let end = depot
+        .checked_add(86_400_000)
+        .ok_or_else(|| input_error("車庫発時刻が範囲外です"))?;
+    Ok((depot, end))
 }
 
 /// 車庫発は端末の当日、時刻が過ぎていれば翌日。指定時刻以降で最初の運行ブロック先頭を採用し、
@@ -47,26 +75,10 @@ pub fn measure_oba_arrivals(
     utc_offset: &str,
     response: &ObaArrivalsDto,
 ) -> Result<OutboundRuntimeSetting, BusinessError> {
-    let clock = parse_clock(depot_clock)?;
-    let offset = parse_utc_offset(utc_offset)?;
-    let local_now = response
-        .current_time_millis
-        .checked_add(offset)
-        .ok_or_else(|| input_error("API現在時刻が範囲外です"))?;
-    let mut depot = local_now
-        .div_euclid(86_400_000)
-        .checked_mul(86_400_000)
-        .and_then(|day| day.checked_add(clock))
-        .and_then(|local| local.checked_sub(offset))
-        .ok_or_else(|| input_error("車庫発時刻が範囲外です"))?;
-    if depot < response.current_time_millis {
-        depot = depot
-            .checked_add(86_400_000)
-            .ok_or_else(|| input_error("翌日の車庫発時刻が範囲外です"))?;
+    if response.route_ambiguous {
+        return Err(input_error("OBA情報だけでは対象路線を一意に識別できません"));
     }
-    let end = depot
-        .checked_add(86_400_000)
-        .ok_or_else(|| input_error("車庫発時刻が範囲外です"))?;
+    let (depot, end) = trial_window(response.current_time_millis, depot_clock, utc_offset)?;
     let route_id = MtrId::from_hex(&route.route_id).map_err(|_| input_error("路線IDが不正です"))?;
     let first = route
         .stops
@@ -101,6 +113,94 @@ pub fn measure_oba_arrivals(
         utc_offset,
         &ArrivalsDto {
             current_time_millis: response.current_time_millis,
+            arrivals,
+        },
+    )
+}
+
+/// OBA情報だけでは別路線と区別できない場合、map arrivalsの真のroute_idと予定着発時刻で照合する。
+fn measure_ambiguous_oba_arrivals(
+    dimension: u32,
+    route: &MtrRouteSnapshot,
+    platform: MtrId,
+    depot_clock: &str,
+    utc_offset: &str,
+    oba: &ObaArrivalsDto,
+    map_arrivals: &ArrivalsDto,
+) -> Result<OutboundRuntimeSetting, BusinessError> {
+    let (depot, end) = trial_window(oba.current_time_millis, depot_clock, utc_offset)?;
+    let route_id = MtrId::from_hex(&route.route_id).map_err(|_| input_error("路線IDが不正です"))?;
+    let first = route
+        .stops
+        .first()
+        .ok_or_else(|| input_error("始発駅がありません"))?;
+    let mut target_schedules = std::collections::HashSet::new();
+    let mut other_schedules = std::collections::HashSet::new();
+    for a in &map_arrivals.arrivals {
+        if a.platform_id != platform {
+            continue;
+        }
+        let scheduled_arrival = a
+            .arrival
+            .checked_sub(a.deviation)
+            .ok_or_else(|| input_error("arrivals予定到着時刻が範囲外です"))?;
+        let scheduled_departure = a
+            .departure
+            .checked_sub(a.deviation)
+            .ok_or_else(|| input_error("arrivals予定発車時刻が範囲外です"))?;
+        if a.route_id == route_id {
+            target_schedules.insert((scheduled_arrival, scheduled_departure));
+        } else {
+            other_schedules.insert((scheduled_arrival, scheduled_departure));
+        }
+    }
+    let matched: Vec<&ObaArrivalDto> = oba
+        .arrivals
+        .iter()
+        .filter(|a| {
+            a.route_id == route_id
+                && a.platform_id == platform
+                && a.stop_sequence == 0
+                && a.block_trip_sequence == 0
+                && a.arrival >= depot
+                && a.arrival < end
+                && target_schedules.contains(&(a.arrival, a.departure))
+        })
+        .collect();
+    let earliest_arrival = matched
+        .iter()
+        .map(|a| a.arrival)
+        .min()
+        .ok_or_else(|| input_error("対象路線・始発ホームの発車候補がありません"))?;
+    if matched
+        .iter()
+        .any(|a| a.arrival == earliest_arrival && other_schedules.contains(&(a.arrival, a.departure)))
+    {
+        return Err(input_error(
+            "同じ予定時刻に別路線の便があるため対象路線を一意に識別できません",
+        ));
+    }
+    let arrivals = matched
+        .into_iter()
+        .filter(|a| !other_schedules.contains(&(a.arrival, a.departure)))
+        .map(|a| ArrivalDto {
+            route_id: a.route_id,
+            platform_id: a.platform_id,
+            platform_name: first.platform_name.clone(),
+            arrival: a.arrival,
+            departure: a.departure,
+            deviation: 0,
+            realtime: false,
+            departure_index: 0,
+        })
+        .collect();
+    measure_arrivals(
+        dimension,
+        route,
+        depot_clock,
+        utc_offset,
+        &ArrivalsDto {
+            current_time_millis: oba.current_time_millis,
             arrivals,
         },
     )
@@ -258,7 +358,19 @@ pub async fn measure_outbound_runtime<C: crate::MtrApiClient + ?Sized>(
             },
             other => crate::map_application_error(other),
         })?;
-    measure_oba_arrivals(dimension, route, platform, depot_clock, utc_offset, &oba)
+    if oba.route_ambiguous {
+        measure_ambiguous_oba_arrivals(
+            dimension,
+            route,
+            platform,
+            depot_clock,
+            utc_offset,
+            &oba,
+            &response,
+        )
+    } else {
+        measure_oba_arrivals(dimension, route, platform, depot_clock, utc_offset, &oba)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -29,6 +29,7 @@ impl MtrApiClient for Client {
                 arrival: a.arrival,
                 departure: a.departure,
             }],
+            route_ambiguous: false,
         })
     }
     async fn fetch_snapshot(
@@ -68,6 +69,119 @@ async fn measurement_use_case_needs_no_oudia_file_or_conversion_candidate() {
     .unwrap();
     assert_eq!(result.runtime.millis(), 77_000);
     assert_eq!(result.dimension, 2);
+}
+
+struct AmbiguousObaClient {
+    map_arrivals: Vec<ArrivalDto>,
+    oba_arrivals: Vec<mtr_oudia_application::ObaArrivalDto>,
+}
+
+#[async_trait]
+impl MtrApiClient for AmbiguousObaClient {
+    async fn fetch_oba_arrivals(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+        _: &str,
+        _: &str,
+    ) -> Result<mtr_oudia_application::ObaArrivalsDto, ApplicationError> {
+        Ok(mtr_oudia_application::ObaArrivalsDto {
+            current_time_millis: 10_800_000,
+            arrivals: self.oba_arrivals.clone(),
+            route_ambiguous: true,
+        })
+    }
+    async fn fetch_snapshot(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+    ) -> Result<MtrSnapshotResponse, ApplicationError> {
+        panic!("measurement must not fetch snapshot")
+    }
+    async fn fetch_arrivals(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+        _: &str,
+    ) -> Result<ArrivalsDto, ApplicationError> {
+        Ok(response(self.map_arrivals.clone()))
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_oba_route_is_disambiguated_by_map_arrivals_with_deviation() {
+    let mut other_map = arrival();
+    other_map.route_id = MtrId::from_java_long(99);
+    other_map.arrival = 10_830_000;
+    other_map.departure = 10_860_000;
+
+    // リアルタイム遅延があっても arrival - deviation で予定時刻と一致させる。
+    let mut target_map = arrival();
+    target_map.deviation = 5_000;
+    target_map.arrival += 5_000;
+    target_map.departure += 5_000;
+
+    let other_oba = mtr_oudia_application::ObaArrivalDto {
+        route_id: arrival().route_id,
+        platform_id: arrival().platform_id,
+        stop_sequence: 0,
+        block_trip_sequence: 0,
+        arrival: 10_830_000,
+        departure: 10_860_000,
+    };
+    let target_oba = mtr_oudia_application::ObaArrivalDto {
+        route_id: arrival().route_id,
+        platform_id: arrival().platform_id,
+        stop_sequence: 0,
+        block_trip_sequence: 0,
+        arrival: arrival().arrival,
+        departure: arrival().departure,
+    };
+
+    let client = AmbiguousObaClient {
+        map_arrivals: vec![other_map, target_map],
+        oba_arrivals: vec![other_oba, target_oba],
+    };
+    let result = measure_outbound_runtime(
+        &client,
+        &MtrEndpoint::parse("http://127.0.0.1/").unwrap(),
+        2,
+        &route(),
+        "12:00:00",
+        "+09:00",
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.runtime.millis(), 77_000);
+}
+
+#[tokio::test]
+async fn ambiguous_oba_route_rejects_same_scheduled_time_collision_with_other_route() {
+    let mut other_map = arrival();
+    other_map.route_id = MtrId::from_java_long(99);
+    let target_oba = mtr_oudia_application::ObaArrivalDto {
+        route_id: arrival().route_id,
+        platform_id: arrival().platform_id,
+        stop_sequence: 0,
+        block_trip_sequence: 0,
+        arrival: arrival().arrival,
+        departure: arrival().departure,
+    };
+    let client = AmbiguousObaClient {
+        map_arrivals: vec![other_map, arrival()],
+        oba_arrivals: vec![target_oba],
+    };
+    let error = measure_outbound_runtime(
+        &client,
+        &MtrEndpoint::parse("http://127.0.0.1/").unwrap(),
+        2,
+        &route(),
+        "12:00:00",
+        "+09:00",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("別路線"));
 }
 
 fn route() -> MtrRouteSnapshot {

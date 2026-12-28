@@ -49,6 +49,8 @@ struct ObaArrival {
     route_short_name: String,
     stop_id: String,
     stop_sequence: u32,
+    #[serde(default)]
+    total_stops_in_trip: Option<usize>,
     block_trip_sequence: u32,
     scheduled_arrival_time: i64,
     scheduled_departure_time: i64,
@@ -107,11 +109,20 @@ pub fn parse_oba_arrivals_response(
     if first.name.is_empty() {
         return Err(invalid("対象路線の始発ホーム情報がありません"));
     }
+    let target_stop_count = target.stations.len();
+    let use_stop_count = !oba.data.entry.arrivals_and_departures.is_empty()
+        && oba
+            .data
+            .entry
+            .arrivals_and_departures
+            .iter()
+            .all(|a| a.total_stops_in_trip.is_some());
     let mut matches = 0;
     for r in &map.data.routes {
         if r.color != target.color
             || format_name(&r.name) != long_name
             || format_name(&r.number) != short_name
+            || (use_stop_count && r.stations.len() != target_stop_count)
         {
             continue;
         }
@@ -123,11 +134,10 @@ pub fn parse_oba_arrivals_response(
             }
         }
     }
-    if matches != 1 {
-        return Err(invalid(
-            "OBAの色・路線名・種別名・始発駅・ホームが同じ別路線があるため、対象路線を一意に識別できません",
-        ));
+    if matches == 0 {
+        return Err(invalid("対象MTR路線が見つかりません"));
     }
+    let route_ambiguous = matches > 1;
     if MtrId::from_hex(&oba.data.entry.stop_id).ok() != Some(platform) {
         return Err(invalid("OBA応答のホームが要求と一致しません"));
     }
@@ -145,6 +155,8 @@ pub fn parse_oba_arrivals_response(
             && a.route_long_name == long_name
             && a.route_short_name == short_name
             && a.stop_sequence == 0
+            && a.total_stops_in_trip
+                .is_none_or(|count| count == target_stop_count)
         {
             arrivals.push(ObaArrivalDto {
                 route_id: target_id,
@@ -159,6 +171,7 @@ pub fn parse_oba_arrivals_response(
     Ok(ObaArrivalsDto {
         current_time_millis: oba.current_time,
         arrivals,
+        route_ambiguous,
     })
 }
 
