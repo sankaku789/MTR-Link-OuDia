@@ -184,6 +184,88 @@ async fn ambiguous_oba_route_rejects_same_scheduled_time_collision_with_other_ro
     assert!(error.message.contains("別路線"));
 }
 
+struct NextDayFallbackClient {
+    route_ambiguous: bool,
+}
+
+#[async_trait]
+impl MtrApiClient for NextDayFallbackClient {
+    async fn fetch_oba_arrivals(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+        _: &str,
+        _: &str,
+    ) -> Result<mtr_oudia_application::ObaArrivalsDto, ApplicationError> {
+        let mut next_day = arrival();
+        next_day.arrival += 86_400_000;
+        next_day.departure += 86_400_000;
+        Ok(mtr_oudia_application::ObaArrivalsDto {
+            // 12:00:30 JST (現在時刻が12:00:00を過ぎているため翌日12:00:00発を探す)
+            current_time_millis: 10_830_000,
+            arrivals: vec![mtr_oudia_application::ObaArrivalDto {
+                route_id: next_day.route_id,
+                platform_id: next_day.platform_id,
+                stop_sequence: 0,
+                block_trip_sequence: 0,
+                arrival: next_day.arrival,
+                departure: next_day.departure,
+            }],
+            route_ambiguous: self.route_ambiguous,
+        })
+    }
+    async fn fetch_snapshot(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+    ) -> Result<MtrSnapshotResponse, ApplicationError> {
+        panic!("measurement must not fetch snapshot")
+    }
+    async fn fetch_arrivals(
+        &self,
+        _: &MtrEndpoint,
+        _: u32,
+        _: &str,
+    ) -> Result<ArrivalsDto, ApplicationError> {
+        // 翌日着(24時間+47秒先)はmap arrivalsの24時間範囲外のため当日便のみ返す。
+        Ok(ArrivalsDto {
+            current_time_millis: 10_830_000,
+            arrivals: vec![arrival()],
+        })
+    }
+}
+
+#[tokio::test]
+async fn falls_back_to_oba_for_beyond_24h_only_when_route_is_unique_in_oba() {
+    let ok = measure_outbound_runtime(
+        &NextDayFallbackClient {
+            route_ambiguous: false,
+        },
+        &MtrEndpoint::parse("http://127.0.0.1/").unwrap(),
+        2,
+        &route(),
+        "12:00:00",
+        "+09:00",
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.runtime.millis(), 77_000);
+
+    let err = measure_outbound_runtime(
+        &NextDayFallbackClient {
+            route_ambiguous: true,
+        },
+        &MtrEndpoint::parse("http://127.0.0.1/").unwrap(),
+        2,
+        &route(),
+        "12:00:00",
+        "+09:00",
+    )
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("発車候補がありません"));
+}
+
 fn route() -> MtrRouteSnapshot {
     MtrRouteSnapshot {
         route_id: "FFFFFFFFFFFFFFFF".into(),

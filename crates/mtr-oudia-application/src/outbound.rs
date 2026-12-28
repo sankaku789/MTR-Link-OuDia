@@ -118,15 +118,17 @@ pub fn measure_oba_arrivals(
     )
 }
 
-/// OBA情報だけでは別路線と区別できない場合、map arrivalsの真のroute_idと予定着発時刻で照合する。
-fn measure_ambiguous_oba_arrivals(
+/// まずmap arrivalsの真のroute_idから対象路線の予定便を取得し、OBAの初便情報
+/// (stopSequence == 0 && blockTripSequence == 0)で折返し便を除外する。
+/// 24時間超の翌日便などでmap arrivalsに未掲載の場合のみ、OBA単体で一意ならOBAで補填する。
+fn measure_with_route_id_and_oba(
     dimension: u32,
     route: &MtrRouteSnapshot,
     platform: MtrId,
     depot_clock: &str,
     utc_offset: &str,
-    oba: &ObaArrivalsDto,
     map_arrivals: &ArrivalsDto,
+    oba: &ObaArrivalsDto,
 ) -> Result<OutboundRuntimeSetting, BusinessError> {
     let (depot, end) = trial_window(oba.current_time_millis, depot_clock, utc_offset)?;
     let route_id = MtrId::from_hex(&route.route_id).map_err(|_| input_error("路線IDが不正です"))?;
@@ -134,7 +136,18 @@ fn measure_ambiguous_oba_arrivals(
         .stops
         .first()
         .ok_or_else(|| input_error("始発駅がありません"))?;
-    let mut target_schedules = std::collections::HashSet::new();
+    let oba_initial_schedules: std::collections::HashSet<(i64, i64)> = oba
+        .arrivals
+        .iter()
+        .filter(|a| {
+            a.route_id == route_id
+                && a.platform_id == platform
+                && a.stop_sequence == 0
+                && a.block_trip_sequence == 0
+        })
+        .map(|a| (a.arrival, a.departure))
+        .collect();
+    let mut matched = Vec::new();
     let mut other_schedules = std::collections::HashSet::new();
     for a in &map_arrivals.arrivals {
         if a.platform_id != platform {
@@ -148,33 +161,25 @@ fn measure_ambiguous_oba_arrivals(
             .departure
             .checked_sub(a.deviation)
             .ok_or_else(|| input_error("arrivals予定発車時刻が範囲外です"))?;
-        if a.route_id == route_id {
-            target_schedules.insert((scheduled_arrival, scheduled_departure));
-        } else {
+        if a.route_id != route_id {
             other_schedules.insert((scheduled_arrival, scheduled_departure));
+        } else if scheduled_arrival >= depot
+            && scheduled_arrival < end
+            && oba_initial_schedules.contains(&(scheduled_arrival, scheduled_departure))
+        {
+            matched.push((scheduled_arrival, scheduled_departure));
         }
     }
-    let matched: Vec<&ObaArrivalDto> = oba
-        .arrivals
-        .iter()
-        .filter(|a| {
-            a.route_id == route_id
-                && a.platform_id == platform
-                && a.stop_sequence == 0
-                && a.block_trip_sequence == 0
-                && a.arrival >= depot
-                && a.arrival < end
-                && target_schedules.contains(&(a.arrival, a.departure))
-        })
-        .collect();
-    let earliest_arrival = matched
-        .iter()
-        .map(|a| a.arrival)
-        .min()
-        .ok_or_else(|| input_error("対象路線・始発ホームの発車候補がありません"))?;
-    if matched
-        .iter()
-        .any(|a| a.arrival == earliest_arrival && other_schedules.contains(&(a.arrival, a.departure)))
+    let Some(earliest_arrival) = matched.iter().map(|(arr, _)| *arr).min() else {
+        if !oba.route_ambiguous {
+            return measure_oba_arrivals(dimension, route, platform, depot_clock, utc_offset, oba);
+        }
+        return Err(input_error("対象路線・始発ホームの発車候補がありません"));
+    };
+    if oba.route_ambiguous
+        && matched
+            .iter()
+            .any(|sched| sched.0 == earliest_arrival && other_schedules.contains(sched))
     {
         return Err(input_error(
             "同じ予定時刻に別路線の便があるため対象路線を一意に識別できません",
@@ -182,13 +187,13 @@ fn measure_ambiguous_oba_arrivals(
     }
     let arrivals = matched
         .into_iter()
-        .filter(|a| !other_schedules.contains(&(a.arrival, a.departure)))
-        .map(|a| ArrivalDto {
-            route_id: a.route_id,
-            platform_id: a.platform_id,
+        .filter(|sched| !oba.route_ambiguous || !other_schedules.contains(sched))
+        .map(|(arrival, departure)| ArrivalDto {
+            route_id,
+            platform_id: platform,
             platform_name: first.platform_name.clone(),
-            arrival: a.arrival,
-            departure: a.departure,
+            arrival,
+            departure,
             deviation: 0,
             realtime: false,
             departure_index: 0,
@@ -358,19 +363,15 @@ pub async fn measure_outbound_runtime<C: crate::MtrApiClient + ?Sized>(
             },
             other => crate::map_application_error(other),
         })?;
-    if oba.route_ambiguous {
-        measure_ambiguous_oba_arrivals(
-            dimension,
-            route,
-            platform,
-            depot_clock,
-            utc_offset,
-            &oba,
-            &response,
-        )
-    } else {
-        measure_oba_arrivals(dimension, route, platform, depot_clock, utc_offset, &oba)
-    }
+    measure_with_route_id_and_oba(
+        dimension,
+        route,
+        platform,
+        depot_clock,
+        utc_offset,
+        &response,
+        &oba,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
